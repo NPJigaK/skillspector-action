@@ -7,8 +7,8 @@ still call it a candidate is included when upstream publishes it as a normal
 GitHub release, while releases marked with GitHub's prerelease flag are not.
 
 The script is kept dependency-free so it can run on the GitHub-hosted runner
-without installing anything.  It updates only the files that describe the
-container pin and emits GitHub Actions outputs when requested.
+without installing anything. A new container pin also bumps the Action patch
+version. The script emits GitHub Actions outputs when requested.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ UPSTREAM_REPOSITORY = "NVIDIA/SkillSpector"
 DEFAULT_API_BASE_URL = "https://api.github.com"
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 VERSION_PATTERN = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.!+_-]*$")
+ACTION_VERSION_PATTERN = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
 
 class UpdateError(RuntimeError):
@@ -46,6 +47,12 @@ class SkillSpectorPin:
     sha: str
     release_url: str
     prerelease: bool
+
+
+@dataclass(frozen=True)
+class UpdateResult:
+    changed: bool
+    action_version: str | None
 
 
 class GitHubClient:
@@ -208,8 +215,61 @@ def _write_if_changed(path: Path, original: str, updated: str) -> bool:
     return True
 
 
-def update_files(repo_root: Path, pin: SkillSpectorPin) -> bool:
-    """Update Dockerfile, README, and version assertions; return whether changed."""
+def _action_project_version(pyproject: str) -> object:
+    try:
+        project = tomllib.loads(pyproject).get("project")
+    except tomllib.TOMLDecodeError as exc:
+        raise UpdateError("Could not parse the Action's pyproject.toml") from exc
+    return project.get("version") if isinstance(project, dict) else None
+
+
+def _action_version_updates(repo_root: Path) -> tuple[str, list[tuple[Path, str, str]]]:
+    pyproject_path = repo_root / "pyproject.toml"
+    package_path = repo_root / "src" / "skillspector_action" / "__init__.py"
+    pyproject = pyproject_path.read_text(encoding="utf-8")
+    package = package_path.read_text(encoding="utf-8")
+    version = _action_project_version(pyproject)
+    match = ACTION_VERSION_PATTERN.fullmatch(version) if isinstance(version, str) else None
+    if match is None:
+        raise UpdateError("Action project.version in pyproject.toml must be major.minor.patch")
+
+    major, minor, patch = match.groups()
+    next_version = f"{major}.{minor}.{int(patch) + 1}"
+    current = re.escape(match[0])
+    replacement = rf"\g<1>\g<2>{next_version}\g<2>"
+    package_updated = _replace_once(
+        package,
+        rf"""^(__version__[ \t]*=[ \t]*)(["']){current}\2(?=[ \t]*(?:#.*)?$)""",
+        replacement,
+        "__version__ in src/skillspector_action/__init__.py matching project.version",
+    )
+
+    project_table = re.search(
+        r"^[ \t]*\[project\][ \t]*(?:#[^\n]*)?\n(?P<fields>[\s\S]*?)(?=^[ \t]*\[|\Z)",
+        pyproject,
+        flags=re.MULTILINE,
+    )
+    if project_table is None:
+        raise UpdateError("Could not find the [project] table in pyproject.toml")
+    fields_updated = _replace_once(
+        project_table["fields"],
+        rf"""^([ \t]*version[ \t]*=[ \t]*)(["']){current}\2(?=[ \t]*(?:#.*)?$)""",
+        replacement,
+        "Action project.version in pyproject.toml",
+    )
+    start, end = project_table.span("fields")
+    pyproject_updated = pyproject[:start] + fields_updated + pyproject[end:]
+    if _action_project_version(pyproject_updated) != next_version:
+        raise UpdateError("Could not update Action project.version in pyproject.toml")
+
+    return next_version, [
+        (pyproject_path, pyproject, pyproject_updated),
+        (package_path, package, package_updated),
+    ]
+
+
+def update_files(repo_root: Path, pin: SkillSpectorPin) -> UpdateResult:
+    """Update the pin and bump the Action patch version when the Dockerfile changes."""
 
     dockerfile_path = repo_root / "Dockerfile"
     readme_path = repo_root / "README.md"
@@ -299,24 +359,31 @@ def update_files(repo_root: Path, pin: SkillSpectorPin) -> bool:
     )
     updates.append((readme_tests_path, readme_tests, readme_tests_updated))
 
+    action_version = None
+    if dockerfile_updated != dockerfile:
+        action_version, version_updates = _action_version_updates(repo_root)
+        updates.extend(version_updates)
+
     changed = False
     for path, original, updated in updates:
         changed |= _write_if_changed(path, original, updated)
-    return changed
+    return UpdateResult(changed, action_version)
 
 
-def _write_github_output(path: str | None, pin: SkillSpectorPin, changed: bool) -> None:
+def _write_github_output(path: str | None, pin: SkillSpectorPin, result: UpdateResult) -> None:
     if not path:
         return
     output_path = Path(path)
     values = {
-        "changed": str(changed).lower(),
+        "changed": str(result.changed).lower(),
         "tag": pin.tag,
         "version": pin.version,
         "sha": pin.sha,
         "release_url": pin.release_url,
         "prerelease": str(pin.prerelease).lower(),
     }
+    if result.action_version is not None:
+        values["action_tag"] = f"v{result.action_version}"
     with output_path.open("a", encoding="utf-8", newline="\n") as output:
         for key, value in values.items():
             if "\n" in value or "\r" in value:
@@ -330,7 +397,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--repo-root",
         type=Path,
         default=Path.cwd(),
-        help="Repository root containing Dockerfile, README.md, and tests/.",
+        help="Repository root containing the Dockerfile and Action version metadata.",
     )
     parser.add_argument(
         "--github-output",
@@ -360,13 +427,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         client = GitHubClient(args.github_token, args.api_base_url)
         pin = resolve_pin(client, args.upstream_repository)
-        changed = update_files(args.repo_root.resolve(), pin)
-        _write_github_output(args.github_output, pin, changed)
+        result = update_files(args.repo_root.resolve(), pin)
+        _write_github_output(args.github_output, pin, result)
     except (OSError, UpdateError) as exc:
         print(f"update-skillspector-version: {exc}", file=sys.stderr)
         return 1
 
-    state = "changed" if changed else "already up to date"
+    state = "changed" if result.changed else "already up to date"
     candidate = " (prerelease)" if pin.prerelease else ""
     print(f"SkillSpector {pin.version} ({pin.sha}){candidate}: {state}")
     return 0

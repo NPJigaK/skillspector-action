@@ -61,7 +61,7 @@ The recommended `@v1` reference is a moving major tag. After a compatible v1 rel
 
 That convenience also has an operational impact: a newer scanner can add detections or change finding severities and risk scores, so workflows with `fail-on` or `min-score` thresholds may produce different results after a v1 release. Review the [release notes](https://github.com/NPJigaK/skillspector-action/releases) when the Action release badge changes.
 
-The upstream-latest badge updates when NVIDIA publishes a new GitHub Latest release. A weekly and manually dispatchable maintenance workflow compares that release with the bundled version and opens or refreshes an update pull request when needed. It validates the real scanner image before opening the PR; it does not merge the PR or publish a release automatically.
+The upstream-latest badge updates when NVIDIA publishes a new GitHub Latest release. The maintenance workflow checks weekly and can also run on demand. It validates the scanner image and opens or refreshes an update pull request for maintainer review. After the maintenance PR is merged and CI passes on `main`, the release workflow publishes an Action patch, updates `@v1`, and verifies the published scanner version.
 
 Choose the reference that matches your update policy:
 

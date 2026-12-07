@@ -1,0 +1,120 @@
+name: Verify published v1
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_commit:
+        description: Full Git commit SHA for the action release.
+        required: true
+        type: string
+      skillspector_version:
+        description: Expected SkillSpector version without a leading v.
+        required: true
+        type: string
+      image_digest:
+        description: Expected GHCR image digest, including the sha256 prefix.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'NPJigaK/skillspector-action' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate release commit and image digest
+        shell: bash
+        env:
+          RELEASE_COMMIT: ${{ inputs.release_commit }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+        run: |
+          if [[ ! "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'release_commit must be a full lowercase Git commit SHA.' >&2
+            exit 1
+          fi
+          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo 'image_digest must be a sha256 digest with 64 lowercase hex digits.' >&2
+            exit 1
+          fi
+
+      - name: Check out the release fixture
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.release_commit }}
+          persist-credentials: false
+
+      - name: Scan the fixture with the published action
+        id: scan
+        uses: NPJigaK/skillspector-action@v1
+        with:
+          path: tests/fixtures/unsafe-skill
+          artifact-name: published-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Verify the scan reports
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ inputs.skillspector_version }}
+          JSON_REPORT: ${{ steps.scan.outputs.json }}
+          SARIF_REPORT: ${{ steps.scan.outputs.sarif }}
+          MARKDOWN_REPORT: ${{ steps.scan.outputs.markdown }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path(os.environ["JSON_REPORT"]).read_text(encoding="utf-8"))
+          expected_version = os.environ["EXPECTED_VERSION"]
+          versions = [item["metadata"]["skillspector_version"] for item in report["reports"]]
+          if versions != [expected_version]:
+              raise SystemExit(f"Expected one scan with SkillSpector {expected_version!r}, found {versions!r}")
+          if not report["findings"] or report["findings_count"] < 1:
+              raise SystemExit("The JSON report has no findings")
+
+          sarif = json.loads(Path(os.environ["SARIF_REPORT"]).read_text(encoding="utf-8"))
+          if not any(run.get("results") for run in sarif["runs"]):
+              raise SystemExit("The SARIF report has no findings")
+
+          if not Path(os.environ["MARKDOWN_REPORT"]).read_text(encoding="utf-8").strip():
+              raise SystemExit("The Markdown report is empty")
+          PY
+
+      - name: Verify the public action tag and local scanner image
+        shell: bash
+        env:
+          RELEASE_COMMIT: ${{ inputs.release_commit }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          release_commit = os.environ["RELEASE_COMMIT"]
+          tag_ref = "refs/tags/v1"
+          peeled_ref = f"{tag_ref}^{{}}"
+          remote_refs = subprocess.check_output(
+              ["git", "ls-remote", "--exit-code", "https://github.com/NPJigaK/skillspector-action.git",
+               tag_ref, peeled_ref],
+              text=True,
+          )
+          refs = {ref: commit for commit, ref in (line.split() for line in remote_refs.splitlines())}
+          tag_commit = refs.get(peeled_ref, refs.get(tag_ref))
+          if tag_commit != release_commit:
+              raise SystemExit(f"Expected public Git tag v1 at {release_commit}, found {tag_commit}")
+
+          # Inspect the image the action pulled into this runner's Docker daemon.
+          repository = "ghcr.io/npjigak/skillspector-action"
+          image = json.loads(subprocess.check_output(["docker", "image", "inspect", f"{repository}:v1"]))[0]
+          revision = (image["Config"].get("Labels") or {}).get("org.opencontainers.image.revision")
+          if revision != release_commit:
+              raise SystemExit(f"Expected OCI revision {release_commit}, found {revision}")
+
+          expected_digest = f"{repository}@{os.environ['IMAGE_DIGEST']}"
+          repo_digests = image.get("RepoDigests") or []
+          if expected_digest not in repo_digests:
+              raise SystemExit(f"Expected repository digest {expected_digest}, found {repo_digests!r}")
+          PY

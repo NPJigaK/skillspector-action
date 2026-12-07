@@ -7,7 +7,7 @@ on:
     - cron: "17 6 * * 1"
   workflow_dispatch:
 
-# The updater commits only the generated pin changes and opens one stable PR.
+# The updater commits the generated pin and Action version changes to one stable PR.
 # The job below is also guarded by the canonical repository name so a fork
 # cannot use a scheduled/manual run to obtain write-capable automation.
 permissions:
@@ -37,7 +37,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Resolve and apply the upstream release pin
+      - name: Apply the upstream pin and bump the Action patch version
         id: pin
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -79,5 +79,6 @@ jobs:
             - Full commit: `${{ steps.pin.outputs.sha }}`
             - Release: ${{ steps.pin.outputs.release_url }}
             - GitHub prerelease: `${{ steps.pin.outputs.prerelease }}`
+            ${{ steps.pin.outputs.action_tag && format('- Action tag: `{0}`', steps.pin.outputs.action_tag) || '' }}
 
             The updated image passed the repository's unit and scanner smoke tests before this PR was opened.
