@@ -6,11 +6,11 @@ def test_readme_documents_core_usage_and_security_notes() -> None:
 
     assert "github/actions/workflow/status/NPJigaK/skillspector-action/ci.yml" in readme
     assert "github/v/release/NPJigaK/skillspector-action" in readme
-    assert "bundled%20SkillSpector-v2.12.0" in readme
+    assert "bundled%20SkillSpector-v2.13.9" in readme
     assert "github/v/release/NVIDIA/SkillSpector" in readme
     assert "display_name=tag&sort=date&label=upstream%20latest" in readme
     assert "pinned to its full upstream commit" in readme
-    assert "c7958a3268d9498644b22edb75d0f051bbc8cbfc" in readme
+    assert "9af01233e8f77a83c230829787e243e56d5c24e7" in readme
     assert "NPJigaK/skillspector-action@v1" in readme
     assert "permissions:" in readme
     assert "security-events: write" in readme
