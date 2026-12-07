@@ -2,6 +2,7 @@ import base64
 import importlib.util
 import re
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -91,7 +92,8 @@ def test_replace_once_rejects_ambiguous_matches() -> None:
         )
 
 
-def test_update_files_updates_pin_badge_sha_and_tests_idempotently(tmp_path: Path) -> None:
+@pytest.fixture
+def checkout(tmp_path: Path) -> Path:
     (tmp_path / "tests").mkdir()
     (tmp_path / "Dockerfile").write_text(
         "FROM python:3.12-slim-bookworm\n"
@@ -116,21 +118,33 @@ def test_update_files_updates_pin_badge_sha_and_tests_idempotently(tmp_path: Pat
         f'    assert "{"c" * 40}" in readme\n',
         encoding="utf-8",
     )
-    pin = SkillSpectorPin(
-        tag="v2.13.0",
-        version="2.13.0",
-        sha="b" * 40,
-        release_url="https://github.com/NVIDIA/SkillSpector/releases/tag/v2.13.0",
-        prerelease=False,
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nversion = "1.1.1"\n\n[tool.example]\nversion = "1.1.1"\n',
+        encoding="utf-8",
     )
+    package = tmp_path / "src" / "skillspector_action"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text('__version__ = "1.1.1"\n', encoding="utf-8")
+    return tmp_path
 
-    assert update_files(tmp_path, pin) is True
-    assert update_files(tmp_path, pin) is False
 
-    dockerfile = (tmp_path / "Dockerfile").read_text(encoding="utf-8")
-    readme = (tmp_path / "README.md").read_text(encoding="utf-8")
-    workflow_tests = (tmp_path / "tests" / "test_workflows.py").read_text(encoding="utf-8")
-    readme_tests = (tmp_path / "tests" / "test_readme.py").read_text(encoding="utf-8")
+def test_update_files_updates_pin_and_action_version_idempotently(checkout: Path) -> None:
+    pin = resolve_pin(FakeGitHubClient(_upstream_responses()))
+
+    result = update_files(checkout, pin)
+    repeated = update_files(checkout, pin)
+
+    assert result.changed is True
+    assert result.action_version == "1.1.2"
+    assert repeated.changed is False
+    assert repeated.action_version is None
+
+    dockerfile = (checkout / "Dockerfile").read_text(encoding="utf-8")
+    readme = (checkout / "README.md").read_text(encoding="utf-8")
+    workflow_tests = (checkout / "tests" / "test_workflows.py").read_text(encoding="utf-8")
+    readme_tests = (checkout / "tests" / "test_readme.py").read_text(encoding="utf-8")
+    pyproject = tomllib.loads((checkout / "pyproject.toml").read_text(encoding="utf-8"))
+    package = (checkout / "src" / "skillspector_action" / "__init__.py").read_text(encoding="utf-8")
     assert "ARG SKILLSPECTOR_VERSION=2.13.0" in dockerfile
     assert f"ARG SKILLSPECTOR_REF={'b' * 40}" in dockerfile
     assert "bundled%20SkillSpector-v2.13.0" in readme
@@ -141,6 +155,70 @@ def test_update_files_updates_pin_badge_sha_and_tests_idempotently(tmp_path: Pat
     assert f'PINNED_SKILLSPECTOR_REF = "{'b' * 40}"\n\n\ndef test_placeholder' in workflow_tests
     assert 'bundled%20SkillSpector-v2.13.0' in readme_tests
     assert f'assert "{"b" * 40}" in readme' in readme_tests
+    assert pyproject["project"]["version"] == "1.1.2"
+    assert pyproject["tool"]["example"]["version"] == "1.1.1"
+    assert package == '__version__ = "1.1.2"\n'
+
+
+@pytest.mark.parametrize("sha", ["c" * 40, "b" * 40])
+def test_only_a_changed_docker_pin_bumps_the_action_version(checkout: Path, sha: str) -> None:
+    pin = SkillSpectorPin(
+        tag="v2.12.0",
+        version="2.12.0",
+        sha=sha,
+        release_url="https://github.com/NVIDIA/SkillSpector/releases/tag/v2.12.0",
+        prerelease=False,
+    )
+
+    result = update_files(checkout, pin)
+
+    # The README fixture gains a commit link even when the Docker pin matches.
+    expected_version = "1.1.1" if sha == "c" * 40 else "1.1.2"
+    assert result.changed is True
+    assert result.action_version == (None if sha == "c" * 40 else expected_version)
+    pyproject = tomllib.loads((checkout / "pyproject.toml").read_text(encoding="utf-8"))
+    package = (checkout / "src" / "skillspector_action" / "__init__.py").read_text(encoding="utf-8")
+    assert pyproject["project"]["version"] == expected_version
+    assert package == f'__version__ = "{expected_version}"\n'
+
+
+@pytest.mark.parametrize(
+    ("project_version", "package_version", "message"),
+    [
+        ("1.1.1", "1.1.2", "matching project.version"),
+        ("1.1.1rc1", "1.1.1rc1", "must be major.minor.patch"),
+        ("1.1.01", "1.1.01", "must be major.minor.patch"),
+    ],
+)
+def test_invalid_action_versions_leave_the_checkout_unchanged(
+    checkout: Path, project_version: str, package_version: str, message: str
+) -> None:
+    (checkout / "pyproject.toml").write_text(f'[project]\nversion = "{project_version}"\n', encoding="utf-8")
+    (checkout / "src" / "skillspector_action" / "__init__.py").write_text(
+        f'__version__ = "{package_version}"\n', encoding="utf-8"
+    )
+    originals = {path: path.read_bytes() for path in checkout.rglob("*") if path.is_file()}
+    pin = resolve_pin(FakeGitHubClient(_upstream_responses()))
+
+    with pytest.raises(UPDATER.UpdateError, match=re.escape(message)):
+        update_files(checkout, pin)
+
+    assert all(path.read_bytes() == original for path, original in originals.items())
+
+
+def test_cli_outputs_action_tag_only_for_a_new_patch(checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(UPDATER, "GitHubClient", lambda *_: FakeGitHubClient(_upstream_responses()))
+    output = checkout / "github-output"
+    args = ["--repo-root", str(checkout), "--github-output", str(output)]
+
+    assert UPDATER.main(args) == 0
+    assert "changed=true" in output.read_text(encoding="utf-8").splitlines()
+    assert "action_tag=v1.1.2" in output.read_text(encoding="utf-8").splitlines()
+
+    output.unlink()
+    assert UPDATER.main(args) == 0
+    assert "changed=false" in output.read_text(encoding="utf-8").splitlines()
+    assert "action_tag=" not in output.read_text(encoding="utf-8")
 
 
 def test_update_workflow_is_scheduled_manual_canonical_and_sha_pinned() -> None:
@@ -158,6 +236,7 @@ def test_update_workflow_is_scheduled_manual_canonical_and_sha_pinned() -> None:
     assert "python -m pytest -q" in workflow
     assert "docker build -t skillspector-action:update-test ." in workflow
     assert "scripts/smoke-test-image.sh skillspector-action:update-test" in workflow
+    assert "steps.pin.outputs.action_tag" in workflow
     action_refs = re.findall(r"^\s+uses:\s+[^@\s]+@([0-9a-f]+)", workflow, flags=re.MULTILINE)
     assert action_refs
     assert all(len(ref) == 40 for ref in action_refs)

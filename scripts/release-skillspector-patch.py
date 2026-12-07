@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Publish the tested image and Action tag for a merged SkillSpector update."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import tomllib
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+IMAGE = "ghcr.io/npjigak/skillspector-action"
+PATCH_TAG = re.compile(r"v1\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+MAJOR_ALIASES = ("v1", "1", "latest")
+PIN_FILES = {
+    "Dockerfile",
+    "README.md",
+    "pyproject.toml",
+    "src/skillspector_action/__init__.py",
+    "tests/test_readme.py",
+    "tests/test_workflows.py",
+}
+
+
+class ReleaseError(RuntimeError):
+    pass
+
+
+def command(*args: str, payload: dict | None = None, timeout: int | None = None) -> str:
+    return subprocess.run(
+        args, input=json.dumps(payload) if payload is not None else None,
+        capture_output=True, text=True, check=True, timeout=timeout,
+    ).stdout.strip()
+
+
+def version_tuple(tag: str) -> tuple[int, int]:
+    match = PATCH_TAG.fullmatch(tag)
+    if not match:
+        raise ReleaseError(f"Invalid v1 release tag: {tag!r}")
+    return int(match[1]), int(match[2])
+
+
+def scanner_pin(dockerfile: str) -> tuple[str, str]:
+    versions = re.findall(r"^ARG SKILLSPECTOR_VERSION=([0-9A-Za-z][0-9A-Za-z.!+_-]*)$", dockerfile, re.M)
+    commits = re.findall(r"^ARG SKILLSPECTOR_REF=([0-9a-f]{40})$", dockerfile, re.M)
+    if len(versions) != 1 or len(commits) != 1:
+        raise ReleaseError("Dockerfile must contain one SkillSpector version and commit.")
+    return versions[0], commits[0]
+
+
+def candidate_version(base: str) -> tuple[str, str, str] | None:
+    if not re.fullmatch(r"[0-9a-f]{40}", base):
+        raise ReleaseError("Invalid maintenance PR base commit.")
+    command("git", "merge-base", "--is-ancestor", base, "HEAD")
+    pin = scanner_pin(Path("Dockerfile").read_text(encoding="utf-8"))
+    if pin == scanner_pin(command("git", "show", f"{base}:Dockerfile")):
+        return None
+    changed = set(command("git", "diff", "--name-only", base, "HEAD").splitlines())
+    if not {"Dockerfile", "pyproject.toml", "src/skillspector_action/__init__.py"} <= changed <= PIN_FILES:
+        raise ReleaseError("The merge must contain only the SkillSpector pin and Action patch changes.")
+    tag = "v" + tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    previous = "v" + tomllib.loads(command("git", "show", f"{base}:pyproject.toml"))["project"]["version"]
+    minor, patch = version_tuple(previous)
+    if version_tuple(tag) != (minor, patch + 1):
+        raise ReleaseError(f"Expected one Action patch bump from {previous}, got {tag}.")
+    return tag, *pin
+
+
+class Registry:
+    """Read the same public references used by callers, including index digests."""
+
+    def __init__(self) -> None:
+        token_url = "https://ghcr.io/token?service=ghcr.io&scope=repository:npjigak/skillspector-action:pull"
+        with urlopen(token_url, timeout=30) as response:
+            self.token = json.load(response)["token"]
+
+    def digest(self, tag: str) -> str | None:
+        request = Request(
+            f"https://ghcr.io/v2/npjigak/skillspector-action/manifests/{tag}",
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Accept": (
+                    "application/vnd.oci.image.index.v1+json, "
+                    "application/vnd.docker.distribution.manifest.list.v2+json, "
+                    "application/vnd.oci.image.manifest.v1+json, "
+                    "application/vnd.docker.distribution.manifest.v2+json"
+                ),
+            },
+            method="HEAD",
+        )
+        try:
+            with urlopen(request, timeout=30) as response:
+                digest = response.headers.get("Docker-Content-Digest", "")
+        except HTTPError as exc:
+            if exc.code == 404:
+                return None
+            raise
+        if not DIGEST.fullmatch(digest):
+            raise ReleaseError(f"GHCR did not return an image digest for {tag}.")
+        return digest
+
+    def point_to(self, tag: str, digest: str) -> None:
+        if self.digest(tag) != digest:
+            command(
+                "docker", "buildx", "imagetools", "create", "--prefer-index=false",
+                "--tag", f"{IMAGE}:{tag}", f"{IMAGE}@{digest}", timeout=60,
+            )
+        if self.digest(tag) != digest:
+            raise ReleaseError(f"GHCR tag {tag} did not resolve to {digest}.")
+
+
+def verify_candidate(registry: Registry) -> None:
+    candidate = candidate_version(os.environ["BASE_COMMIT"])
+    if candidate is None:
+        print("The maintenance PR left the SkillSpector pin unchanged.")
+        return
+    tag, version, scanner_commit = candidate
+    commit = command("git", "rev-parse", "HEAD")
+    digest = registry.digest(tag)
+    if digest is None:
+        deadline = time.monotonic() + 360
+        while (digest := registry.digest(f"sha-{commit}")) is None:
+            if time.monotonic() >= deadline:
+                raise ReleaseError(f"Publish Image did not publish the candidate sha-{commit}.")
+            time.sleep(8)
+    image = f"{IMAGE}@{digest}"
+    subprocess.run(["docker", "pull", image], check=True)
+    revision = command(
+        "docker", "image", "inspect", "--format",
+        '{{ index .Config.Labels "org.opencontainers.image.revision" }}', image,
+    )
+    if revision != commit:
+        raise ReleaseError(f"Candidate image contains Action commit {revision}, expected {commit}.")
+    metadata = command(
+        "docker", "run", "--rm", "--network", "none", "--entrypoint", "python", image, "-c",
+        "from importlib.metadata import distribution, version; "
+        "print(version('skillspector-action')); "
+        "print(distribution('skillspector').read_text('direct_url.json'))",
+    )
+    action_version, direct_url = metadata.split("\n", 1)
+    if action_version != tag[1:] or json.loads(direct_url)["vcs_info"]["commit_id"] != scanner_commit:
+        raise ReleaseError("Candidate package metadata does not match the release and scanner pin.")
+    subprocess.run(["bash", "scripts/smoke-test-image.sh", image], check=True)
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        print(f"tag={tag}\nskillspector_version={version}\ndigest={digest}", file=output)
+
+
+def tag_ref(tag: str, *, peel: bool = False) -> str | None:
+    ref = f"refs/tags/{tag}"
+    output = command("git", "ls-remote", "--tags", "origin", ref, f"{ref}^{{}}")
+    refs = {name: sha for sha, name in (line.split() for line in output.splitlines())}
+    return refs.get(f"{ref}^{{}}", refs.get(ref)) if peel else refs.get(ref)
+
+
+def push_tag(tag: str, commit: str, current: str | None) -> None:
+    if current == commit:
+        return
+    ref = f"refs/tags/{tag}"
+    command(
+        "git", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
+        "push", f"--force-with-lease={ref}:{current or ''}", "origin", f"{commit}:{ref}",
+    )
+    if tag_ref(tag) != commit:
+        raise ReleaseError(f"Git tag {tag} did not resolve to {commit}.")
+
+
+def verify_public_action(commit: str, version: str, digest: str) -> str:
+    actions = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions"
+    run = json.loads(command(
+        "gh", "api", "--method", "POST", "-H", "X-GitHub-Api-Version: 2026-03-10",
+        f"{actions}/workflows/verify-published-v1.yml/dispatches", "--input", "-", timeout=30,
+        payload={"ref": "main", "inputs": {
+            "release_commit": commit, "skillspector_version": version, "image_digest": digest,
+        }},
+    ))
+    url = run["html_url"]
+    run_api = f"{actions}/runs/{int(run['workflow_run_id'])}"
+    print(f"Waiting for public Action verification at {url}", flush=True)
+    deadline = time.monotonic() + 420
+    while time.monotonic() < deadline:
+        status = json.loads(command("gh", "api", run_api, timeout=30))
+        if status["status"] == "completed":
+            jobs = json.loads(command("gh", "api", f"{run_api}/jobs", timeout=30))["jobs"]
+            if status["conclusion"] == "success" and any(job["conclusion"] == "success" for job in jobs):
+                return url
+            raise ReleaseError(f"Public Action verification {status['conclusion']}: {url}")
+        time.sleep(5)
+    raise ReleaseError(f"Timed out waiting for public Action verification: {url}")
+
+
+def restore_major_tags(registry: Registry, commit: str, digest: str,
+                       previous_commit: str, previous_digest: str) -> None:
+    try:
+        current = tag_ref("v1")
+        if current == commit:
+            push_tag("v1", previous_commit, commit)
+        elif current != previous_commit:
+            raise ReleaseError("Git tag v1 moved outside this release.")
+    except (ReleaseError, subprocess.SubprocessError) as exc:
+        print(f"Could not restore Git tag v1. Leaving GHCR aliases for recovery: {exc}", file=sys.stderr)
+        return
+    for alias in MAJOR_ALIASES:
+        try:
+            if registry.digest(alias) == digest:
+                registry.point_to(alias, previous_digest)
+        except (ReleaseError, subprocess.SubprocessError, URLError) as exc:
+            print(f"Could not restore GHCR tag {alias}: {exc}", file=sys.stderr)
+
+
+def publish(registry: Registry, tag: str, version: str, digest: str, pr: str) -> None:
+    if not DIGEST.fullmatch(digest) or not re.fullmatch(r"[0-9]+", pr):
+        raise ReleaseError("Invalid candidate digest or maintenance PR number.")
+    commit = command("git", "rev-parse", "HEAD")
+    latest = command("gh", "release", "view", "--json", "tagName", "--jq", ".tagName")
+    if version_tuple(latest) >= version_tuple(tag):
+        print(f"Skipping {tag}. Release {latest} is already published.")
+        return
+    previous_commit = tag_ref(latest, peel=True)
+    previous_digest = registry.digest(latest)
+    if not previous_commit or not previous_digest:
+        raise ReleaseError(f"Could not resolve the Git commit and GHCR digest for {latest}.")
+
+    patch_ref = tag_ref(tag, peel=True)
+    if patch_ref not in (None, commit):
+        raise ReleaseError(f"Release tag {tag} already points to another commit.")
+    patch_aliases = (tag, tag[1:])
+    for alias in patch_aliases:
+        if registry.digest(alias) not in (None, digest):
+            raise ReleaseError(f"GHCR tag {alias} already points to another image.")
+    for alias in MAJOR_ALIASES:
+        if registry.digest(alias) not in (previous_digest, digest):
+            raise ReleaseError(f"GHCR tag {alias} is outside the previous and candidate releases.")
+    major_ref = tag_ref("v1")
+    if major_ref not in (previous_commit, commit):
+        raise ReleaseError("Git tag v1 is outside the previous and candidate releases.")
+    print(f"Previous v1 release {latest}: {previous_commit}, {previous_digest}", flush=True)
+    command("git", "fetch", "--no-tags", "--depth=1", "origin", previous_commit)
+
+    # Keep versioned tags available for resuming a partially completed release.
+    for alias in patch_aliases:
+        registry.point_to(alias, digest)
+    if patch_ref is None:
+        push_tag(tag, commit, None)
+
+    try:
+        for alias in MAJOR_ALIASES:
+            registry.point_to(alias, digest)
+        push_tag("v1", commit, major_ref)
+        verification = verify_public_action(commit, version, digest)
+    except (ReleaseError, subprocess.SubprocessError, URLError, ValueError, KeyError):
+        # Restore only aliases still owned by this attempt. The fixed patch
+        # tags let the same run be retried with the same image.
+        print(f"Restoring v1 aliases to {latest} where they still point to {tag}.", flush=True)
+        restore_major_tags(registry, commit, digest, previous_commit, previous_digest)
+        raise
+
+    notes = (
+        f"Updates the bundled NVIDIA SkillSpector to **{version}** via #{pr}.\n\n"
+        "The published Action was exercised at `@v1` with the default public image. "
+        f"[Verification run]({verification})\n\n"
+        "Scanner updates may change findings and risk scores."
+    )
+    try:
+        command("gh", "release", "create", tag, "--verify-tag", "--latest", "--title", tag, "--notes", notes, timeout=60)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        # The request may have succeeded before the connection failed.
+        # Confirm the outcome before undoing a verified public promotion.
+        published = command("gh", "release", "view", "--json", "tagName", "--jq", ".tagName")
+        if published != tag:
+            if published == latest:
+                restore_major_tags(registry, commit, digest, previous_commit, previous_digest)
+            raise
+    print(f"Published {tag} with SkillSpector {version} ({digest}).", flush=True)
+
+
+def main() -> int:
+    try:
+        registry = Registry()
+        if sys.argv[1:] == ["candidate"]:
+            verify_candidate(registry)
+        elif sys.argv[1:] == ["publish"]:
+            publish(registry, os.environ["RELEASE_TAG"], os.environ["SKILLSPECTOR_VERSION"],
+                    os.environ["IMAGE_DIGEST"], os.environ["PR_NUMBER"])
+        else:
+            raise ReleaseError("Expected candidate or publish.")
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        print(f"{exc}\n{exc.stderr or ''}", file=sys.stderr)
+        return 1
+    except (ReleaseError, URLError, OSError, ValueError, KeyError) as exc:
+        print(f"Release failed: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
