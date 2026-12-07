@@ -2,7 +2,7 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/NPJigaK/skillspector-action/ci.yml?branch=main&label=CI)](https://github.com/NPJigaK/skillspector-action/actions/workflows/ci.yml?query=branch%3Amain)
 [![Action release](https://img.shields.io/github/v/release/NPJigaK/skillspector-action?display_name=tag&sort=semver&label=action)](https://github.com/NPJigaK/skillspector-action/releases/latest)
-[![Bundled SkillSpector](https://img.shields.io/badge/bundled%20SkillSpector-v2.13.7-76B900?logo=nvidia&logoColor=white)](https://github.com/NVIDIA/SkillSpector/releases/tag/v2.13.7)
+[![Bundled SkillSpector](https://img.shields.io/badge/bundled%20SkillSpector-v2.13.9-76B900?logo=nvidia&logoColor=white)](https://github.com/NVIDIA/SkillSpector/releases/tag/v2.13.9)
 [![Upstream latest](https://img.shields.io/github/v/release/NVIDIA/SkillSpector?display_name=tag&sort=date&label=upstream%20latest)](https://github.com/NVIDIA/SkillSpector/releases/latest)
 [![License](https://img.shields.io/github/license/NPJigaK/skillspector-action)](LICENSE)
 
@@ -10,7 +10,7 @@ Scan AI agent skills with [NVIDIA SkillSpector](https://github.com/NVIDIA/SkillS
 
 This action is for skill authors and skill registry maintainers who want a simple CI check for `SKILL.md` repositories. It runs static analysis by default, uploads reports, and only fails CI when you ask it to.
 
-The runtime image currently bundles SkillSpector **v2.13.7**, pinned to its full upstream commit [`c323ad4c43e3c8f2de051572cc25b2711d11e648`](https://github.com/NVIDIA/SkillSpector/commit/c323ad4c43e3c8f2de051572cc25b2711d11e648) for reproducible builds. Compare the bundled and upstream-latest badges to see whether an update is available. Updates are tested before the pinned version is moved.
+The runtime image currently bundles SkillSpector **v2.13.9**, pinned to its full upstream commit [`9af01233e8f77a83c230829787e243e56d5c24e7`](https://github.com/NVIDIA/SkillSpector/commit/9af01233e8f77a83c230829787e243e56d5c24e7) for reproducible builds. Compare the bundled and upstream-latest badges to see whether an update is available. Updates are tested before the pinned version is moved.
 
 ## Quick start
 
