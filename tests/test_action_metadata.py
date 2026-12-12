@@ -53,6 +53,13 @@ def test_run_action_script_resolves_sha_pinned_image() -> None:
 
     assert "sha-${ACTION_REF}" in script
     assert '${workspace}:${workspace}:ro' in script
+    assert '-e "GITHUB_WORKSPACE=${workspace}"' in script
     assert "INPUT_LLM" in script
     assert "OPENAI_API_KEY" in script
     assert "NVIDIA_API_KEY" in script
+
+
+def test_container_entrypoint_uses_isolated_python() -> None:
+    entrypoint = Path("scripts/entrypoint.sh").read_text(encoding="utf-8")
+
+    assert "exec python -I -B -u -m skillspector_action" in entrypoint.splitlines()
