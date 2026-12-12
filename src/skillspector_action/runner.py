@@ -69,25 +69,82 @@ def run_action(config: Config, scanner: Scanner | None = None) -> int:
 
 
 def run_skillspector(target: Path, work_dir: Path, use_llm: bool) -> ScanResult:
-    safe_name = str(abs(hash(target.as_posix())))
-    json_path = work_dir / f"{safe_name}.json"
-    sarif_path = work_dir / f"{safe_name}.sarif"
+    with tempfile.TemporaryDirectory(dir=work_dir) as scan_dir:
+        json_path = Path(scan_dir) / "scan.json"
+        sarif_path = Path(scan_dir) / "scan.sarif"
 
-    base = ["skillspector", "scan", str(target)]
-    no_llm = [] if use_llm else ["--no-llm"]
-    _run_scan_command([*base, *no_llm, "--format", "json", "--output", str(json_path)], json_path)
-    _run_scan_command([*base, *no_llm, "--format", "sarif", "--output", str(sarif_path)], sarif_path)
+        command = ["skillspector", "scan", str(target)]
+        if not use_llm:
+            command.append("--no-llm")
+        command.extend(["--format", "json", "--output", str(json_path), "--report", f"sarif={sarif_path}"])
+        completed = subprocess.run(command, check=False)
+        if completed.returncode not in {0, 1}:
+            completed.check_returncode()
 
-    return ScanResult(
-        json_report=json.loads(json_path.read_text(encoding="utf-8")),
-        sarif_report=json.loads(sarif_path.read_text(encoding="utf-8")),
+        json_report = _read_scan_report(json_path, target)
+        sarif_report = _read_scan_report(sarif_path, target)
+        _validate_scan_reports(json_report, sarif_report, target)
+        return ScanResult(json_report=json_report, sarif_report=sarif_report)
+
+
+def _read_scan_report(path: Path, target: Path) -> dict[str, Any]:
+    label = f"{path.suffix[1:].upper()} report for {target}"
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Could not read SkillSpector {label}: {exc}") from exc
+    if not isinstance(report, dict):
+        raise RuntimeError(f"Invalid SkillSpector {label}: expected an object")
+    return report
+
+
+def _validate_scan_reports(json_report: dict[str, Any], sarif_report: dict[str, Any], target: Path) -> None:
+    findings = next(
+        (json_report[key] for key in ("filtered_findings", "findings", "issues") if json_report.get(key) is not None),
+        None,
+    )
+    if not isinstance(findings, list) or not all(_is_json_finding(finding) for finding in findings):
+        raise RuntimeError(f"Invalid SkillSpector JSON report for {target}: expected findings with IDs and severities")
+
+    runs = sarif_report.get("runs")
+    if sarif_report.get("version") != "2.1.0" or not isinstance(runs, list) or not runs:
+        raise RuntimeError(f"Invalid SkillSpector SARIF report for {target}: expected SARIF 2.1.0 with scan runs")
+    if any(not _is_sarif_run(run) for run in runs):
+        raise RuntimeError(f"Invalid SkillSpector SARIF report for {target}: expected a tool and results in each run")
+
+
+def _is_json_finding(finding: object) -> bool:
+    if not isinstance(finding, dict):
+        return False
+    rule_id = finding.get("rule_id") or finding.get("ruleId") or finding.get("rule") or finding.get("id")
+    severity = finding.get("severity")
+    return isinstance(rule_id, str) and bool(rule_id) and isinstance(severity, str) and bool(severity.strip())
+
+
+def _is_sarif_run(run: object) -> bool:
+    if not isinstance(run, dict):
+        return False
+    tool = run.get("tool")
+    driver = tool.get("driver") if isinstance(tool, dict) else None
+    results = run.get("results")
+    return (
+        isinstance(driver, dict)
+        and isinstance(driver.get("name"), str)
+        and _is_object_list(driver.get("rules", []))
+        and isinstance(results, list)
+        and all(_is_sarif_result(result) for result in results)
     )
 
 
-def _run_scan_command(command: list[str], report_path: Path) -> None:
-    completed = subprocess.run(command, check=False)
-    if completed.returncode not in {0, 1} or not report_path.is_file():
-        raise subprocess.CalledProcessError(completed.returncode, command)
+def _is_sarif_result(result: object) -> bool:
+    if not isinstance(result, dict) or not isinstance(result.get("ruleId"), str):
+        return False
+    message = result.get("message")
+    return isinstance(message, dict) and isinstance(message.get("text"), str)
+
+
+def _is_object_list(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, dict) for item in value)
 
 
 def should_fail(summary: dict[str, Any], fail_on: str, min_score: int | None) -> bool:
