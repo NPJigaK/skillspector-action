@@ -15,6 +15,14 @@ Use `changed-only: true` on pull requests to scan only skill directories touched
 
 If the pull request diff cannot be resolved, the action falls back to full skill discovery instead of skipping scans.
 
+## Report paths
+
+For local scans, the JSON finding list and Markdown summary show paths relative
+to the repository root. SARIF encodes those paths as URIs. For example, two
+skills in `skills/alpha` and `skills/beta` report distinct `SKILL.md` locations.
+The individual scanner reports under `reports` in JSON retain their original
+file locations and evidence. Baseline matching uses these scanner paths.
+
 ## Exclude patterns
 
 Use `exclude` to skip generated or vendored skill directories.
