@@ -21,7 +21,7 @@ For local scans, the JSON finding list and Markdown summary show paths relative
 to the repository root. SARIF encodes those paths as URIs. For example, two
 skills in `skills/alpha` and `skills/beta` report distinct `SKILL.md` locations.
 The individual scanner reports under `reports` in JSON retain their original
-file locations and evidence. Baseline matching uses these scanner paths.
+file locations and evidence.
 
 ## Exclude patterns
 
@@ -62,7 +62,24 @@ Baseline file format:
 }
 ```
 
-`message_hash` is a SHA-256 prefix of the normalized finding message. Suppressed findings are removed from JSON/SARIF failure decisions and counted separately in the summary.
+`path` is the plain repository-relative path from the top-level JSON
+`findings` list. Use forward slashes as directory separators and keep spaces
+and other characters as shown in JSON. SARIF displays the same locations as
+URIs. `message_hash` is a SHA-256 prefix of the normalized finding message.
+
+An entry for `skills/example/SKILL.md` applies to findings in that file.
+`SKILL.md` refers to a file at the repository root. A legacy entry that used
+`SKILL.md` for a nested skill leaves those findings active and prints a
+migration warning when the scanner finds a matching rule and message. This
+also applies when changed-only scanning selects just one skill.
+
+To migrate, inspect the top-level JSON findings or the paths in the warning.
+Replace the old path with the repository-relative path of each finding you
+reviewed and approved. Keep the rule ID and message hash when the finding
+still matches. The baseline file format remains version 1.
+
+Suppressed findings are counted separately in the JSON and Markdown summary.
+A SARIF result is suppressed when its reported locations all match approvals.
 
 ## LLM scans
 

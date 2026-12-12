@@ -1,7 +1,7 @@
 import json
 from collections import Counter
 from copy import deepcopy
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 import pytest
@@ -161,17 +161,105 @@ def test_sarif_rebases_encoded_locations_and_preserves_other_sources(tmp_path: P
     assert source == original
 
 
-def test_baseline_matches_scanner_paths_before_reports_use_repository_paths(tmp_path: Path) -> None:
+def _write_baseline(path: Path, approvals: list[tuple[str, int]]) -> Path:
+    path.write_text(
+        json.dumps({
+            "version": 1,
+            "findings": [
+                {"rule_id": f"RULE{line}", "path": finding_path, "message_hash": message_hash(f"Finding {line}")[:16]}
+                for finding_path, line in approvals
+            ],
+        }),
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.mark.parametrize(("alpha", "beta"), [("skills/alpha", "skills/beta review"), (".agents", "agents")])
+def test_baseline_approvals_apply_only_to_the_named_skill(tmp_path: Path, alpha: str, beta: str) -> None:
+    for name in (alpha, beta):
+        manifest = tmp_path / name / "SKILL.md"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text("# Skill\n", encoding="utf-8")
+    source = _source_reports(["SKILL.md"] * 4)
+    original = deepcopy(source)
+    alpha_path = f"{alpha}/SKILL.md"
+    beta_path = f"{beta}/SKILL.md"
+    baseline = _write_baseline(tmp_path / "baseline.json", [(alpha_path, line) for line in range(1, 5)])
+    output = tmp_path / "out"
+    config = Config(path=tmp_path, output_dir=output, workspace=tmp_path, baseline=baseline, fail_on="high")
+
+    assert run_action(config, scanner=lambda *_: source) == 1
+
+    report, results, _ = _read_reports(output)
+    assert report["scanned_count"] == 2
+    assert report["suppressed_count"] == report["findings_count"] == 4
+    assert [finding["path"] for finding in report["suppressed_findings"]] == [alpha_path] * 4
+    assert [finding["path"] for finding in report["findings"]] == [beta_path] * 4
+    assert _result_uris(results) == [quote(beta_path, safe="/")] * 4
+    assert report["risk_severity"] == "high"
+    assert source == original
+
+
+@pytest.mark.parametrize("changed_only", [False, True])
+def test_skill_relative_baseline_warns_without_suppressing_any_nested_skill(
+    tmp_path: Path, monkeypatch, capsys, changed_only: bool
+) -> None:
+    for name in ("alpha", "beta"):
+        target = tmp_path / "skills" / name
+        target.mkdir(parents=True)
+        (target / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
+    monkeypatch.setattr("skillspector_action.runner._changed_files_for_event", lambda _: ["skills/beta/SKILL.md"])
+    baseline = _write_baseline(tmp_path / "baseline.json", [("SKILL.md", 1)])
+    output = tmp_path / "out"
+    config = Config(
+        path=tmp_path, output_dir=output, workspace=tmp_path, baseline=baseline, fail_on="high", changed_only=changed_only
+    )
+    source = _source_reports(["SKILL.md"])
+
+    assert run_action(config, scanner=lambda *_: source) == 1
+
+    report, results, _ = _read_reports(output)
+    warning = capsys.readouterr().err
+    expected_paths = ["skills/beta/SKILL.md"] if changed_only else ["skills/alpha/SKILL.md", "skills/beta/SKILL.md"]
+    assert report["scanned_count"] == report["findings_count"] == len(expected_paths)
+    assert report["suppressed_count"] == 0
+    assert _result_uris(results) == expected_paths
+    assert warning.count("Baseline path 'SKILL.md'") == 1
+    assert all(path in warning for path in expected_paths)
+
+
+def test_root_baseline_path_matches_only_the_root_skill(tmp_path: Path, capsys) -> None:
+    nested = tmp_path / "skills/beta"
+    nested.mkdir(parents=True)
+    for target in (tmp_path, nested):
+        (target / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
+    baseline = _write_baseline(tmp_path / "baseline.json", [("SKILL.md", 1)])
+    output = tmp_path / "out"
+    config = Config(path=tmp_path, output_dir=output, workspace=tmp_path, baseline=baseline, fail_on="high")
+    source = _source_reports(["SKILL.md"])
+
+    assert run_action(config, scanner=lambda *_: source) == 1
+
+    report, results, _ = _read_reports(output)
+    assert report["suppressed_count"] == report["findings_count"] == 1
+    assert report["suppressed_findings"][0]["path"] == "SKILL.md"
+    assert report["findings"][0]["path"] == "skills/beta/SKILL.md"
+    assert _result_uris(results) == ["skills/beta/SKILL.md"]
+    warning = capsys.readouterr().err
+    assert "Baseline path 'SKILL.md'" in warning
+    assert "skills/beta/SKILL.md" in warning
+
+
+def test_baseline_matches_plain_paths_in_both_report_formats(tmp_path: Path) -> None:
     target = tmp_path / "skills/alpha"
     target.mkdir(parents=True)
     (target / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
-    source = _source_reports(["SKILL.md", "SKILL.md"])
+    reported_path = "scripts/説明 %20.py"
+    source = _source_reports([reported_path, "scripts/説明  .py"])
     original = deepcopy(source)
-    baseline = tmp_path / "baseline.json"
-    baseline.write_text(json.dumps({
-        "version": 1,
-        "findings": [{"rule_id": "RULE1", "path": "SKILL.md", "message_hash": message_hash("Finding 1")}],
-    }), encoding="utf-8")
+    approved_path = (PurePosixPath("skills/alpha") / reported_path).as_posix()
+    baseline = _write_baseline(tmp_path / "baseline.json", [(approved_path, 1)])
     output = tmp_path / "out"
     config = Config(path=target, output_dir=output, workspace=tmp_path, baseline=baseline)
 
@@ -180,6 +268,90 @@ def test_baseline_matches_scanner_paths_before_reports_use_repository_paths(tmp_
     report, results, _ = _read_reports(output)
     assert [finding["rule_id"] for finding in report["findings"]] == ["RULE2"]
     assert [finding["rule_id"] for finding in report["suppressed_findings"]] == ["RULE1"]
-    assert report["suppressed_findings"][0]["path"] == "skills/alpha/SKILL.md"
-    assert _result_uris(results) == ["skills/alpha/SKILL.md"]
+    assert report["suppressed_findings"][0]["path"] == approved_path
+    assert _result_uris(results) == ["skills/alpha/scripts/%E8%AA%AC%E6%98%8E%20%20.py"]
     assert source == original
+
+
+def test_sarif_result_remains_when_one_location_is_unapproved(tmp_path: Path) -> None:
+    target = tmp_path / "skills/alpha"
+    target.mkdir(parents=True)
+    (target / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
+    source = _source_reports(["SKILL.md"])
+    source.sarif_report["runs"][0]["results"][0]["locations"].append({
+        "physicalLocation": {"artifactLocation": {"uri": "supporting.md"}},
+    })
+    baseline = _write_baseline(tmp_path / "baseline.json", [("skills/alpha/SKILL.md", 1)])
+    output = tmp_path / "out"
+    config = Config(path=target, output_dir=output, workspace=tmp_path, baseline=baseline)
+
+    run_action(config, scanner=lambda *_: source)
+
+    report, results, _ = _read_reports(output)
+    assert report["suppressed_count"] == 1
+    assert report["findings_count"] == 0
+    assert _result_uris(results) == ["skills/alpha/SKILL.md", "skills/alpha/supporting.md"]
+
+
+def test_local_baseline_does_not_approve_an_external_source(tmp_path: Path) -> None:
+    target = tmp_path / "skills/alpha"
+    target.mkdir(parents=True)
+    (target / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
+    source = _source_reports(["SKILL.md"])
+    source.json_report["issues"][0]["source_identity"] = "external/example"
+    artifact = source.sarif_report["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]
+    artifact["properties"] = {"sourceIdentity": "external/example"}
+    baseline = _write_baseline(tmp_path / "baseline.json", [("SKILL.md", 1), ("skills/alpha/SKILL.md", 1)])
+    output = tmp_path / "out"
+    config = Config(path=target, output_dir=output, workspace=tmp_path, baseline=baseline, fail_on="high")
+
+    assert run_action(config, scanner=lambda *_: source) == 1
+
+    report, results, _ = _read_reports(output)
+    assert report["suppressed_count"] == 0
+    assert report["findings_count"] == len(results) == 1
+
+
+def test_legacy_backslash_separators_have_a_migration_warning(tmp_path: Path, capsys) -> None:
+    target = tmp_path / "skills/alpha"
+    target.mkdir(parents=True)
+    (target / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
+    legacy = r"skills\alpha\SKILL.md"
+    baseline = _write_baseline(tmp_path / "baseline.json", [(legacy, 1)])
+    output = tmp_path / "out"
+    config = Config(path=target, output_dir=output, workspace=tmp_path, baseline=baseline, fail_on="high")
+    source = _source_reports(["SKILL.md"])
+
+    assert run_action(config, scanner=lambda *_: source) == 1
+
+    report, results, _ = _read_reports(output)
+    assert report["findings_count"] == len(results) == 1
+    assert report["suppressed_count"] == 0
+    warning = capsys.readouterr().err
+    assert f"Baseline path {legacy!r}" in warning
+    assert "skills/alpha/SKILL.md" in warning
+
+
+def test_baseline_distinguishes_members_of_different_archives(tmp_path: Path) -> None:
+    target = tmp_path / "skills/alpha"
+    inner_dir = target / "skills/alpha"
+    inner_dir.mkdir(parents=True)
+    (target / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
+    for parent in (target, inner_dir):
+        (parent / "guide.zip").touch()
+    source = _source_reports(["guide.zip!/sample.md", "skills/alpha/guide.zip!/sample.md"])
+    first, second = source.json_report["issues"]
+    second.update(id=first["id"], pattern=first["pattern"])
+    first_result, second_result = source.sarif_report["runs"][0]["results"]
+    second_result.update(ruleId=first_result["ruleId"], message=first_result["message"])
+    baseline = _write_baseline(tmp_path / "baseline.json", [("skills/alpha/guide.zip!/sample.md", 1)])
+    output = tmp_path / "out"
+    config = Config(path=target, output_dir=output, workspace=tmp_path, baseline=baseline, fail_on="high")
+
+    assert run_action(config, scanner=lambda *_: source) == 1
+
+    report, results, _ = _read_reports(output)
+    assert report["findings_count"] == report["suppressed_count"] == 1
+    expected = "skills/alpha/skills/alpha/guide.zip!/sample.md"
+    assert report["findings"][0]["path"] == expected
+    assert _result_uris(results) == [expected]

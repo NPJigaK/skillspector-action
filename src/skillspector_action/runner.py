@@ -3,12 +3,13 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from .baseline import filter_baselined_findings, is_baselined_finding
+from .baseline import RepositoryBaseline
 from .config import Config
 from .discovery import discover_skill_targets, targets_for_changed_files
 from .gitdiff import changed_files_from_git, fetch_ref
@@ -36,6 +37,7 @@ def run_action(config: Config, scanner: Scanner | None = None) -> int:
     config.output_dir.mkdir(parents=True, exist_ok=True)
     targets = _discover_targets(config)
     workspace = config.workspace or Path.cwd()
+    baseline = RepositoryBaseline(config.baseline if targets else None)
 
     json_reports: list[dict[str, Any]] = []
     sarif_reports: list[dict[str, Any]] = []
@@ -50,13 +52,22 @@ def run_action(config: Config, scanner: Scanner | None = None) -> int:
             result = scanner(target, work_dir, config.llm)
             report = dict(result.json_report)
             findings = extract_findings(report)
-            active, suppressed = filter_baselined_findings(findings, config.baseline)
+            active: list[dict[str, Any]] = []
+            for finding in findings:
+                path = paths.path_for_finding(finding)
+                exported = {**finding, "path": path} if path is not None else finding
+                if baseline.matches(finding, path, scanner_path=finding["path"]):
+                    suppressed_findings.append(exported)
+                else:
+                    active.append(finding)
+                    active_findings.append(exported)
             _replace_findings(report, active, had_original_findings=bool(findings))
-            active_findings.extend(paths.finding_for_output(finding) for finding in active)
-            suppressed_findings.extend(paths.finding_for_output(finding) for finding in suppressed)
             json_reports.append(report)
-            sarif_reports.append(_filter_sarif_report(result.sarif_report, config.baseline))
+            sarif_reports.append(_filter_sarif_report(result.sarif_report, baseline, paths))
             sarif_paths.append(paths)
+
+    for warning in baseline.migration_warnings():
+        print(f"WARNING {warning}", file=sys.stderr)
 
     summary = merge_json_reports(json_reports, suppressed_findings=suppressed_findings, findings=active_findings)
     sarif = merge_sarif_reports(sarif_reports, paths=sarif_paths)
@@ -216,18 +227,35 @@ def _finding_score(finding: dict[str, Any]) -> int | None:
         return None
 
 
-def _filter_sarif_report(report: dict[str, Any], baseline_path: Path | None) -> dict[str, Any]:
-    if not baseline_path:
+def _filter_sarif_report(report: dict[str, Any], baseline: RepositoryBaseline, paths: ReportPaths) -> dict[str, Any]:
+    if not baseline:
         return report
     runs = []
     for run in report.get("runs", []):
         results = [
             result
             for result in run.get("results", [])
-            if not is_baselined_finding(_finding_from_sarif_result(result), baseline_path)
+            if not _sarif_result_is_baselined(result, baseline, paths)
         ]
         runs.append({**run, "results": results})
     return {**report, "runs": runs}
+
+
+def _sarif_result_is_baselined(result: dict[str, Any], baseline: RepositoryBaseline, paths: ReportPaths) -> bool:
+    locations = result.get("locations")
+    if not isinstance(locations, list) or not locations:
+        return False
+    finding = _finding_from_sarif_result(result)
+    all_approved = True
+    for location in locations:
+        resolved = paths.paths_for_sarif_location(location)
+        if resolved is None:
+            all_approved = False
+            continue
+        scanner_path, path = resolved
+        if not baseline.matches(finding, path, scanner_path=scanner_path):
+            all_approved = False
+    return all_approved
 
 
 def _finding_from_sarif_result(result: dict[str, Any]) -> dict[str, Any]:
@@ -245,19 +273,7 @@ def _finding_from_sarif_result(result: dict[str, Any]) -> dict[str, Any]:
     return {
         "rule_id": result.get("ruleId", ""),
         "message": str(text),
-        "path": _sarif_result_path(result),
     }
-
-
-def _sarif_result_path(result: dict[str, Any]) -> str:
-    locations = result.get("locations")
-    if isinstance(locations, list) and locations:
-        physical = locations[0].get("physicalLocation", {}) if isinstance(locations[0], dict) else {}
-        artifact = physical.get("artifactLocation", {}) if isinstance(physical, dict) else {}
-        uri = artifact.get("uri") if isinstance(artifact, dict) else None
-        if uri:
-            return str(uri)
-    return ""
 
 
 def _write_outputs(summary: dict[str, Any], json_path: Path, sarif_path: Path, markdown_path: Path) -> None:
