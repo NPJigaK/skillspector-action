@@ -262,7 +262,14 @@ def test_baseline_suppression_removes_sarif_results_and_failure(tmp_path: Path) 
         )
 
     code = run_action(
-        Config(path=tmp_path, output_dir=tmp_path / "results", fail_on="critical", min_score=1, baseline=baseline),
+        Config(
+            path=tmp_path,
+            output_dir=tmp_path / "results",
+            workspace=tmp_path,
+            fail_on="critical",
+            min_score=1,
+            baseline=baseline,
+        ),
         scanner=scanner,
     )
 
@@ -288,7 +295,7 @@ def test_baseline_suppresses_skillspector_v2_issue(tmp_path: Path) -> None:
                 "findings": [
                     {
                         "rule_id": "SC2",
-                        "path": "SKILL.md",
+                        "path": "skills/alpha/SKILL.md",
                         "message_hash": message_hash("External Script Fetching")[:16],
                     }
                 ],
@@ -302,7 +309,7 @@ def test_baseline_suppresses_skillspector_v2_issue(tmp_path: Path) -> None:
 
     output_dir = tmp_path / "results-v2"
     code = run_action(
-        Config(path=skill_dir, output_dir=output_dir, fail_on="high", min_score=1, baseline=baseline),
+        Config(path=skill_dir, output_dir=output_dir, workspace=tmp_path, fail_on="high", min_score=1, baseline=baseline),
         scanner=scanner,
     )
 
@@ -327,9 +334,6 @@ def test_sarif_baseline_identity_uses_v2_canonical_message() -> None:
             "message": {
                 "text": "Skill declares no tool scope but code capabilities were detected."
             },
-            "locations": [
-                {"physicalLocation": {"artifactLocation": {"uri": "SKILL.md"}}}
-            ],
             "properties": {
                 "pattern": None,
                 "finding": None,
@@ -341,5 +345,4 @@ def test_sarif_baseline_identity_uses_v2_canonical_message() -> None:
     assert finding == {
         "rule_id": "LP3",
         "message": "Without declared permissions the skill's intent is opaque and cannot be validated.",
-        "path": "SKILL.md",
     }
