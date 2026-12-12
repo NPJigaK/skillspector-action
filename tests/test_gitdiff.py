@@ -1,27 +1,198 @@
+import json
+import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
+from skillspector_action.config import Config
 from skillspector_action.gitdiff import changed_files_from_git
+from skillspector_action.runner import ScanResult, run_action
 
 
-def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def _git(repo: Path, *args: str) -> bytes:
+    return subprocess.check_output(["git", *args], cwd=repo, stderr=subprocess.PIPE)
 
 
-def test_changed_files_from_git_returns_changed_paths(tmp_path: Path) -> None:
-    _git(tmp_path, "init")
-    _git(tmp_path, "config", "user.email", "test@example.com")
-    _git(tmp_path, "config", "user.name", "Test User")
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    _git(workspace, "init")
+    _git(workspace, "config", "user.email", "test@example.com")
+    _git(workspace, "config", "user.name", "Test User")
+    _git(workspace, "config", "core.quotePath", "true")
+    _git(workspace, "config", "diff.renames", "true")
+    _git(workspace, "config", "remote.origin.url", (tmp_path / "missing-origin").as_uri())
+    return workspace
 
-    skill_dir = tmp_path / "skills" / "alpha"
+
+def _skill(repo: Path, path: str) -> Path:
+    skill_dir = repo / path
     skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text("# Alpha\n", encoding="utf-8")
-    _git(tmp_path, "add", ".")
-    _git(tmp_path, "commit", "-m", "initial")
-    base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+    (skill_dir / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
+    return skill_dir
 
+
+def _commit(repo: Path) -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "--no-gpg-sign", "-m", "Test snapshot")
+    return _git(repo, "rev-parse", "HEAD").decode("ascii").strip()
+
+
+def _run_changed_scan(repo: Path, root: Path, base: str, excludes: list[str] | None = None) -> list[Path]:
+    event_path = repo.parent / "event.json"
+    event_path.write_text(json.dumps({"pull_request": {"base": {"sha": base}}}), encoding="utf-8")
+    output_dir = repo.parent / "results"
+    scanned = []
+
+    def scanner(target: Path, work_dir: Path, use_llm: bool) -> ScanResult:
+        scanned.append(target)
+        return ScanResult(json_report={"issues": []}, sarif_report={"version": "2.1.0", "runs": []})
+
+    config = Config(
+        path=root,
+        output_dir=output_dir,
+        workspace=repo,
+        changed_only=True,
+        excludes=excludes or [],
+        event_name="pull_request",
+        event_path=event_path,
+    )
+    assert run_action(config, scanner=scanner) == 0
+    report = json.loads((output_dir / "results.json").read_text(encoding="utf-8"))
+    assert report["scanned_count"] == len(scanned)
+    return scanned
+
+
+def test_changed_files_from_git_returns_changed_paths(repo: Path) -> None:
+    skill_dir = _skill(repo, "skills/alpha")
+    base = _commit(repo)
     (skill_dir / "notes.md").write_text("changed\n", encoding="utf-8")
-    _git(tmp_path, "add", ".")
-    _git(tmp_path, "commit", "-m", "change skill notes")
+    _commit(repo)
 
-    assert changed_files_from_git(tmp_path, base) == ["skills/alpha/notes.md"]
+    assert changed_files_from_git(repo, base) == ["skills/alpha/notes.md"]
+
+
+@pytest.mark.parametrize(
+    ("folder", "filename"),
+    [
+        ("skills/翻訳", "notes.md"),
+        (" collection/review skill", "notes with spaces.md"),
+        pytest.param("skills/tab", "notes\tfile.md", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX filename")),
+        pytest.param("skills/line", "notes\nfile.md", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX filename")),
+        pytest.param("skills/space", "notes.md ", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX filename")),
+    ],
+)
+def test_preserves_path_names_when_selecting_changed_skills(repo: Path, folder: str, filename: str) -> None:
+    owner = _skill(repo, folder)
+    _skill(repo, (owner.parent / "untouched").relative_to(repo).as_posix())
+    path = owner / filename
+    path.write_text("before\n", encoding="utf-8")
+    base = _commit(repo)
+    path.write_text("after\n", encoding="utf-8")
+    _commit(repo)
+
+    assert changed_files_from_git(repo, base) == [path.relative_to(repo).as_posix()]
+    assert _run_changed_scan(repo, repo, base) == [owner]
+    assert _run_changed_scan(repo, owner.parent, base) == [owner]
+
+
+def test_empty_diff_scans_no_skills(repo: Path) -> None:
+    _skill(repo, "skills/alpha")
+    base = _commit(repo)
+
+    assert changed_files_from_git(repo, base) == []
+    assert _run_changed_scan(repo, repo, base) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX filename with a non-UTF-8 byte")
+def test_preserves_undecodable_filename_bytes(repo: Path) -> None:
+    owner = _skill(repo, "skills/alpha")
+    base = _commit(repo)
+    filename = b"notes-\xff.md"
+    (owner / os.fsdecode(filename)).write_text("notes\n", encoding="utf-8")
+    _commit(repo)
+
+    assert [os.fsencode(path) for path in changed_files_from_git(repo, base)] == [b"skills/alpha/" + filename]
+    assert _run_changed_scan(repo, repo, base) == [owner]
+
+
+def test_deleted_supporting_file_selects_surviving_skill(repo: Path) -> None:
+    owner = _skill(repo, "skills/alpha")
+    notes = owner / "docs/notes.md"
+    notes.parent.mkdir()
+    notes.write_text("notes\n", encoding="utf-8")
+    base = _commit(repo)
+    _git(repo, "rm", "--", "skills/alpha/docs/notes.md")
+    _commit(repo)
+
+    assert changed_files_from_git(repo, base) == ["skills/alpha/docs/notes.md"]
+    assert _run_changed_scan(repo, repo, base) == [owner]
+
+
+@pytest.mark.parametrize("destination", ["alpha", "beta"])
+def test_rename_selects_both_owners_when_they_differ(repo: Path, destination: str) -> None:
+    alpha = _skill(repo, "skills/alpha")
+    beta = _skill(repo, "skills/beta")
+    (alpha / "notes.md").write_text("notes\n", encoding="utf-8")
+    base = _commit(repo)
+    new_path = f"skills/{destination}/renamed.md"
+    _git(repo, "mv", "--", "skills/alpha/notes.md", new_path)
+    _commit(repo)
+
+    assert set(changed_files_from_git(repo, base)) == {"skills/alpha/notes.md", new_path}
+    assert _run_changed_scan(repo, repo, base) == ([alpha] if destination == "alpha" else [alpha, beta])
+
+
+def test_removed_skill_is_not_scanned(repo: Path) -> None:
+    _skill(repo, "skills/alpha")
+    _skill(repo, "skills/beta")
+    base = _commit(repo)
+    _git(repo, "rm", "--", "skills/alpha/SKILL.md")
+    _commit(repo)
+
+    assert changed_files_from_git(repo, base) == ["skills/alpha/SKILL.md"]
+    assert _run_changed_scan(repo, repo, base) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on some Windows systems")
+def test_type_change_selects_the_link_owner(repo: Path) -> None:
+    alpha = _skill(repo, "skills/alpha")
+    beta = _skill(repo, "skills/beta")
+    notes = alpha / "notes.md"
+    notes.write_text("notes\n", encoding="utf-8")
+    (beta / "notes.md").write_text("other notes\n", encoding="utf-8")
+    base = _commit(repo)
+    notes.unlink()
+    notes.symlink_to("../beta/notes.md")
+    _commit(repo)
+
+    assert changed_files_from_git(repo, base) == ["skills/alpha/notes.md"]
+    assert _run_changed_scan(repo, repo, base) == [alpha]
+    assert _run_changed_scan(repo, repo, base, excludes=["skills/alpha/notes.md"]) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on some Windows systems")
+def test_removed_skill_replaced_by_directory_link_is_not_scanned(repo: Path) -> None:
+    alpha = _skill(repo, "skills/alpha")
+    _skill(repo, "skills/beta")
+    base = _commit(repo)
+    _git(repo, "rm", "--", "skills/alpha/SKILL.md")
+    if alpha.is_dir():
+        alpha.rmdir()
+    alpha.symlink_to("beta", target_is_directory=True)
+    _commit(repo)
+
+    assert set(changed_files_from_git(repo, base)) == {"skills/alpha", "skills/alpha/SKILL.md"}
+    assert _run_changed_scan(repo, repo, base) == []
+
+
+def test_changed_manifest_is_selected_with_an_explicit_file_input(repo: Path) -> None:
+    alpha = _skill(repo, "skills/alpha")
+    manifest = alpha / "SKILL.md"
+    base = _commit(repo)
+    manifest.write_text("# Updated skill\n", encoding="utf-8")
+    _commit(repo)
+
+    assert _run_changed_scan(repo, manifest, base) == [alpha]
