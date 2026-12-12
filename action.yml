@@ -7,7 +7,7 @@ branding:
 
 inputs:
   path:
-    description: Repository path or SKILL.md file to scan.
+    description: Existing, readable directory or SKILL.md file to scan.
     required: false
     default: "."
   changed-only:

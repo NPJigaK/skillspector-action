@@ -8,7 +8,7 @@
 
 Scan AI agent skills with [NVIDIA SkillSpector](https://github.com/NVIDIA/SkillSpector) from GitHub Actions.
 
-This action is for skill authors and skill registry maintainers who want a simple CI check for `SKILL.md` repositories. It runs static analysis by default, uploads reports, and only fails CI when you ask it to.
+This action is for skill authors and skill registry maintainers who want a simple CI check for `SKILL.md` repositories. It runs static analysis by default and uploads reports. You can configure a threshold to fail CI on findings.
 
 The runtime image currently bundles SkillSpector **v2.13.9**, pinned to its full upstream commit [`9af01233e8f77a83c230829787e243e56d5c24e7`](https://github.com/NVIDIA/SkillSpector/commit/9af01233e8f77a83c230829787e243e56d5c24e7) for reproducible builds. Compare the bundled and upstream-latest badges to see whether an update is available. Updates are tested before the pinned version is moved.
 
@@ -103,7 +103,7 @@ Use the Quick start workflow above for your own repository.
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `path` | `.` | Repository path or `SKILL.md` file to scan. |
+| `path` | `.` | Directory or `SKILL.md` file to scan. Relative paths are resolved from the checkout. |
 | `changed-only` | `false` | On pull requests, scan only changed skill directories. |
 | `fail-on` | `none` | One of `none`, `high`, or `critical`. |
 | `min-score` | empty | Optional numeric risk score threshold that fails the action. |
@@ -112,6 +112,11 @@ Use the Quick start workflow above for your own repository.
 | `baseline` | empty | Optional baseline file for suppressing accepted findings. |
 | `llm` | `false` | Enable SkillSpector LLM analysis. Static mode is used by default. |
 | `artifact-name` | `skillspector-results` | Artifact name for generated reports. |
+
+Specify an existing, readable directory or `SKILL.md` file. An invalid path
+fails the action with a configuration error. A valid directory with no matching
+skills or a PR with no matching skill changes succeeds under the default policy
+and reports zero scans. The run log explains the empty selection.
 
 ## Outputs
 
