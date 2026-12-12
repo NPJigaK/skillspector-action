@@ -31,6 +31,14 @@ def test_changed_files_map_to_owning_skill_directory(tmp_path: Path) -> None:
     assert targets_for_changed_files(tmp_path, ["skills/alpha/notes.md"]) == [skill_dir]
 
 
+def test_removed_manifest_replaced_by_directory_is_not_a_skill(tmp_path: Path) -> None:
+    manifest = tmp_path / "skills/alpha/SKILL.md"
+    manifest.mkdir(parents=True)
+    (manifest / "notes.md").write_text("notes\n", encoding="utf-8")
+
+    assert targets_for_changed_files(tmp_path, ["skills/alpha/SKILL.md", "skills/alpha/SKILL.md/notes.md"]) == []
+
+
 def test_excludes_remove_discovered_and_changed_targets(tmp_path: Path) -> None:
     alpha = tmp_path / "skills" / "alpha"
     beta = tmp_path / "skills" / "beta"

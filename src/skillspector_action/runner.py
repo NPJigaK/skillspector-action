@@ -3,17 +3,21 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from .baseline import filter_baselined_findings, is_baselined_finding
+from .baseline import RepositoryBaseline
 from .config import Config
 from .discovery import discover_skill_targets, targets_for_changed_files
 from .gitdiff import changed_files_from_git, fetch_ref
+from .report_paths import ReportPaths
+from .report_validation import ScanReportError, validate_scan_reports
 from .reports import (
     extract_findings,
+    findings_field,
     highest_severity,
     merge_json_reports,
     merge_sarif_reports,
@@ -31,28 +35,58 @@ class ScanResult:
 
 
 def run_action(config: Config, scanner: Scanner | None = None) -> int:
+    config.validate_scan_path()
     scanner = scanner or run_skillspector
     config.output_dir.mkdir(parents=True, exist_ok=True)
     targets = _discover_targets(config)
+    workspace = config.workspace or Path.cwd()
+    baseline = RepositoryBaseline(config.baseline if targets else None)
 
     json_reports: list[dict[str, Any]] = []
     sarif_reports: list[dict[str, Any]] = []
+    sarif_paths: list[ReportPaths] = []
+    active_findings: list[dict[str, Any]] = []
     suppressed_findings: list[dict[str, Any]] = []
 
     with tempfile.TemporaryDirectory(prefix="skillspector-action-") as temp:
         work_dir = Path(temp)
         for target in targets:
-            result = scanner(target, work_dir, config.llm)
+            try:
+                result = scanner(target, work_dir, config.llm)
+                # The default scanner validates its reports before returning.
+                if scanner is not run_skillspector:
+                    validate_scan_reports(result.json_report, result.sarif_report, target)
+            except ScanReportError as exc:
+                print(exc, file=sys.stderr)
+                return 2
+            except subprocess.CalledProcessError as exc:
+                print(f"SkillSpector scan failed for {str(target)!r} (exit code {exc.returncode})", file=sys.stderr)
+                return 2
+            except OSError as exc:
+                print(f"Could not run SkillSpector for {str(target)!r}: {exc}", file=sys.stderr)
+                return 2
+            paths = ReportPaths(workspace, target)
             report = dict(result.json_report)
             findings = extract_findings(report)
-            active, suppressed = filter_baselined_findings(findings, config.baseline)
+            active: list[dict[str, Any]] = []
+            for finding in findings:
+                path = paths.path_for_finding(finding)
+                exported = {**finding, "path": path} if path is not None else finding
+                if baseline.matches(finding, path, scanner_path=finding["path"]):
+                    suppressed_findings.append(exported)
+                else:
+                    active.append(finding)
+                    active_findings.append(exported)
             _replace_findings(report, active, had_original_findings=bool(findings))
-            suppressed_findings.extend(suppressed)
             json_reports.append(report)
-            sarif_reports.append(_filter_sarif_report(result.sarif_report, config.baseline))
+            sarif_reports.append(_filter_sarif_report(result.sarif_report, baseline, paths))
+            sarif_paths.append(paths)
 
-    summary = merge_json_reports(json_reports, suppressed_findings=suppressed_findings)
-    sarif = merge_sarif_reports(sarif_reports)
+    for warning in baseline.migration_warnings():
+        print(f"WARNING {warning}", file=sys.stderr)
+
+    summary = merge_json_reports(json_reports, suppressed_findings=suppressed_findings, findings=active_findings)
+    sarif = merge_sarif_reports(sarif_reports, paths=sarif_paths)
     markdown = render_markdown_summary(summary)
 
     json_path = config.output_dir / "results.json"
@@ -83,68 +117,16 @@ def run_skillspector(target: Path, work_dir: Path, use_llm: bool) -> ScanResult:
 
         json_report = _read_scan_report(json_path, target)
         sarif_report = _read_scan_report(sarif_path, target)
-        _validate_scan_reports(json_report, sarif_report, target)
+        validate_scan_reports(json_report, sarif_report, target)
         return ScanResult(json_report=json_report, sarif_report=sarif_report)
 
 
-def _read_scan_report(path: Path, target: Path) -> dict[str, Any]:
-    label = f"{path.suffix[1:].upper()} report for {target}"
+def _read_scan_report(path: Path, target: Path) -> Any:
+    label = f"{path.suffix[1:].upper()} report for {str(target)!r}"
     try:
-        report = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Could not read SkillSpector {label}: {exc}") from exc
-    if not isinstance(report, dict):
-        raise RuntimeError(f"Invalid SkillSpector {label}: expected an object")
-    return report
-
-
-def _validate_scan_reports(json_report: dict[str, Any], sarif_report: dict[str, Any], target: Path) -> None:
-    findings = next(
-        (json_report[key] for key in ("filtered_findings", "findings", "issues") if json_report.get(key) is not None),
-        None,
-    )
-    if not isinstance(findings, list) or not all(_is_json_finding(finding) for finding in findings):
-        raise RuntimeError(f"Invalid SkillSpector JSON report for {target}: expected findings with IDs and severities")
-
-    runs = sarif_report.get("runs")
-    if sarif_report.get("version") != "2.1.0" or not isinstance(runs, list) or not runs:
-        raise RuntimeError(f"Invalid SkillSpector SARIF report for {target}: expected SARIF 2.1.0 with scan runs")
-    if any(not _is_sarif_run(run) for run in runs):
-        raise RuntimeError(f"Invalid SkillSpector SARIF report for {target}: expected a tool and results in each run")
-
-
-def _is_json_finding(finding: object) -> bool:
-    if not isinstance(finding, dict):
-        return False
-    rule_id = finding.get("rule_id") or finding.get("ruleId") or finding.get("rule") or finding.get("id")
-    severity = finding.get("severity")
-    return isinstance(rule_id, str) and bool(rule_id) and isinstance(severity, str) and bool(severity.strip())
-
-
-def _is_sarif_run(run: object) -> bool:
-    if not isinstance(run, dict):
-        return False
-    tool = run.get("tool")
-    driver = tool.get("driver") if isinstance(tool, dict) else None
-    results = run.get("results")
-    return (
-        isinstance(driver, dict)
-        and isinstance(driver.get("name"), str)
-        and _is_object_list(driver.get("rules", []))
-        and isinstance(results, list)
-        and all(_is_sarif_result(result) for result in results)
-    )
-
-
-def _is_sarif_result(result: object) -> bool:
-    if not isinstance(result, dict) or not isinstance(result.get("ruleId"), str):
-        return False
-    message = result.get("message")
-    return isinstance(message, dict) and isinstance(message.get("text"), str)
-
-
-def _is_object_list(value: object) -> bool:
-    return isinstance(value, list) and all(isinstance(item, dict) for item in value)
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ScanReportError(f"Could not read SkillSpector {label}: {exc}") from exc
 
 
 def should_fail(summary: dict[str, Any], fail_on: str, min_score: int | None) -> bool:
@@ -161,15 +143,18 @@ def should_fail(summary: dict[str, Any], fail_on: str, min_score: int | None) ->
 
 
 def _discover_targets(config: Config) -> list[Path]:
-    if not config.changed_only:
-        return discover_skill_targets(config.path, excludes=config.excludes)
-
-    changed_files = _changed_files_for_event(config)
+    changed_files = _changed_files_for_event(config) if config.changed_only else None
     if changed_files is None:
-        return discover_skill_targets(config.path, excludes=config.excludes)
+        targets = discover_skill_targets(config.path, excludes=config.excludes)
+        if not targets:
+            print(f"No skills matched the scan path {str(config.path)!r} and exclusions.")
+        return targets
 
     scan_relative_files = _files_relative_to_scan_root(config, changed_files)
-    return targets_for_changed_files(config.path, scan_relative_files, excludes=config.excludes)
+    targets = targets_for_changed_files(config.path, scan_relative_files, excludes=config.excludes)
+    if not targets:
+        print(f"No changed skills matched the scan path {str(config.path)!r} and exclusions.")
+    return targets
 
 
 def _changed_files_for_event(config: Config) -> list[str] | None:
@@ -211,14 +196,7 @@ def _replace_findings(
     findings: list[dict[str, Any]],
     had_original_findings: bool = False,
 ) -> None:
-    if "filtered_findings" in report:
-        report["filtered_findings"] = findings
-    elif "findings" in report:
-        report["findings"] = findings
-    elif "issues" in report:
-        report["issues"] = findings
-    else:
-        report["findings"] = findings
+    report[findings_field(report) or "findings"] = findings
     if had_original_findings and not findings:
         report["risk_score"] = 0
         report["risk_severity"] = "none"
@@ -244,6 +222,8 @@ def _update_risk_assessment(
     assessment = report.get("risk_assessment")
     if not isinstance(assessment, dict):
         return
+    assessment = assessment.copy()
+    report["risk_assessment"] = assessment
     if score is not None:
         assessment["score"] = score
     if severity is not None:
@@ -264,17 +244,35 @@ def _finding_score(finding: dict[str, Any]) -> int | None:
         return None
 
 
-def _filter_sarif_report(report: dict[str, Any], baseline_path: Path | None) -> dict[str, Any]:
-    if not baseline_path:
+def _filter_sarif_report(report: dict[str, Any], baseline: RepositoryBaseline, paths: ReportPaths) -> dict[str, Any]:
+    if not baseline:
         return report
-    filtered = json.loads(json.dumps(report))
-    for run in filtered.get("runs", []):
-        run["results"] = [
+    runs = []
+    for run in report.get("runs", []):
+        results = [
             result
             for result in run.get("results", [])
-            if not is_baselined_finding(_finding_from_sarif_result(result), baseline_path)
+            if not _sarif_result_is_baselined(result, baseline, paths)
         ]
-    return filtered
+        runs.append({**run, "results": results})
+    return {**report, "runs": runs}
+
+
+def _sarif_result_is_baselined(result: dict[str, Any], baseline: RepositoryBaseline, paths: ReportPaths) -> bool:
+    locations = result.get("locations")
+    if not isinstance(locations, list) or not locations:
+        return False
+    finding = _finding_from_sarif_result(result)
+    all_approved = True
+    for location in locations:
+        resolved = paths.paths_for_sarif_location(location)
+        if resolved is None:
+            all_approved = False
+            continue
+        scanner_path, path = resolved
+        if not baseline.matches(finding, path, scanner_path=scanner_path):
+            all_approved = False
+    return all_approved
 
 
 def _finding_from_sarif_result(result: dict[str, Any]) -> dict[str, Any]:
@@ -292,19 +290,7 @@ def _finding_from_sarif_result(result: dict[str, Any]) -> dict[str, Any]:
     return {
         "rule_id": result.get("ruleId", ""),
         "message": str(text),
-        "path": _sarif_result_path(result),
     }
-
-
-def _sarif_result_path(result: dict[str, Any]) -> str:
-    locations = result.get("locations")
-    if isinstance(locations, list) and locations:
-        physical = locations[0].get("physicalLocation", {}) if isinstance(locations[0], dict) else {}
-        artifact = physical.get("artifactLocation", {}) if isinstance(physical, dict) else {}
-        uri = artifact.get("uri") if isinstance(artifact, dict) else None
-        if uri:
-            return str(uri)
-    return ""
 
 
 def _write_outputs(summary: dict[str, Any], json_path: Path, sarif_path: Path, markdown_path: Path) -> None:

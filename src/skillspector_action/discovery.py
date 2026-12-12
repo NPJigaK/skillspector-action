@@ -26,13 +26,20 @@ def targets_for_changed_files(
     changed_files: Iterable[str],
     excludes: Iterable[str] = (),
 ) -> list[Path]:
-    scan_root = Path(root)
+    scan_root = Path(root).resolve()
+    file_input = scan_root.is_file()
+    owner_root = scan_root.parent if file_input else scan_root
     patterns = tuple(pattern for pattern in excludes if pattern)
     targets: set[Path] = set()
 
     for changed_file in changed_files:
-        candidate = (scan_root / changed_file).resolve()
-        target = _owning_skill_target(scan_root.resolve(), candidate)
+        relative = Path(changed_file)
+        if relative.anchor or ".." in relative.parts or (file_input and relative.parts):
+            continue
+        candidate = scan_root / relative
+        # A Git change belongs to the directory containing its tracked entry.
+        directory = candidate.parent if file_input or relative.parts else scan_root
+        target = _owning_skill_target(owner_root, directory)
         if target is None:
             continue
         if _is_excluded(target, scan_root, patterns) or _is_excluded(candidate, scan_root, patterns):
@@ -42,14 +49,16 @@ def targets_for_changed_files(
     return sorted(targets, key=lambda path: path.as_posix())
 
 
-def _owning_skill_target(root: Path, path: Path) -> Path | None:
-    current = path if path.is_dir() else path.parent
-    while True:
-        if (current / "SKILL.md").exists():
+def _owning_skill_target(root: Path, directory: Path) -> Path | None:
+    current = directory
+    while current.is_relative_to(root):
+        # A removed directory can be replaced by a link to a different skill.
+        if (current / "SKILL.md").is_file() and current.resolve() == current:
             return current
-        if current == root or current.parent == current:
-            return None
+        if current == root:
+            break
         current = current.parent
+    return None
 
 
 def _is_excluded(path: Path, root: Path, patterns: tuple[str, ...]) -> bool:
@@ -61,6 +70,6 @@ def _is_excluded(path: Path, root: Path, patterns: tuple[str, ...]) -> bool:
 
 def _relative_posix(path: Path, root: Path) -> str:
     try:
-        return path.resolve().relative_to(root.resolve()).as_posix()
+        return path.relative_to(root).as_posix()
     except ValueError:
         return path.as_posix()
