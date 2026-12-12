@@ -85,7 +85,7 @@ def candidate_version(base: str) -> tuple[str, str, str] | None:
 
 def manual_candidate_version(commit: str, expected_commit: str, expected_tag: str) -> tuple[str, str, str]:
     if expected_commit != commit:
-        raise ReleaseError(f"The requested release commit {expected_commit!r} does not match main at {commit}.")
+        raise ReleaseError(f"The requested release commit {expected_commit!r} does not match the checkout at {commit}.")
     version_tuple(expected_tag)
     tag = checked_release_tag()
     if tag != expected_tag:
@@ -167,7 +167,7 @@ def verify_candidate(registry: Registry) -> None:
         print("The maintenance PR left the SkillSpector pin unchanged.")
         return
     tag, version, scanner_commit = candidate
-    digest = registry.digest(tag)
+    digest = staged_release_digest(registry, tag, commit, expected_digest) or registry.digest(tag)
     if digest is None:
         deadline = time.monotonic() + 360
         while (digest := registry.digest(f"sha-{commit}")) is None:
@@ -206,6 +206,27 @@ def tag_ref(tag: str, *, peel: bool = False) -> str | None:
     return refs.get(f"{ref}^{{}}", refs.get(ref)) if peel else refs.get(ref)
 
 
+def staged_release_digest(registry: Registry, tag: str, commit: str, digest: str) -> str | None:
+    controller = os.environ.get("RELEASE_CONTROLLER_COMMIT", commit)
+    if commit == controller:
+        return None
+    version_tuple(tag)
+    if not DIGEST.fullmatch(digest):
+        raise ReleaseError("Resuming a staged release requires its verified sha256 image digest.")
+    try:
+        command("git", "merge-base", "--is-ancestor", commit, controller)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 1:
+            raise
+        raise ReleaseError(f"Staged release commit {commit} must be an ancestor of main at {controller}.") from exc
+    if tag_ref(tag, peel=True) != commit:
+        raise ReleaseError(f"Staged Git tag {tag} must already point to {commit}.")
+    for alias in (tag, tag[1:]):
+        if registry.digest(alias) != digest:
+            raise ReleaseError(f"Staged GHCR tag {alias} must already point to {digest}.")
+    return digest
+
+
 def push_tag(tag: str, commit: str, current: str | None) -> None:
     if current == commit:
         return
@@ -231,14 +252,27 @@ def verify_public_action(commit: str, version: str, digest: str) -> str:
     run_api = f"{actions}/runs/{int(run['workflow_run_id'])}"
     print(f"Waiting for public Action verification at {url}", flush=True)
     deadline = time.monotonic() + 420
-    while time.monotonic() < deadline:
-        status = json.loads(command("gh", "api", run_api, timeout=30))
-        if status["status"] == "completed":
-            jobs = json.loads(command("gh", "api", f"{run_api}/jobs", timeout=30))["jobs"]
-            if status["conclusion"] == "success" and any(job["conclusion"] == "success" for job in jobs):
-                return url
-            raise ReleaseError(f"Public Action verification {status['conclusion']}: {url}")
-        time.sleep(5)
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            status = json.loads(command("gh", "api", run_api, timeout=min(30, remaining)))
+            if status["status"] == "completed":
+                if status["conclusion"] != "success":
+                    raise ReleaseError(f"Public Action verification {status['conclusion']}: {url}")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                jobs = json.loads(command("gh", "api", f"{run_api}/jobs", timeout=min(30, remaining)))["jobs"]
+                if any(job["conclusion"] == "success" for job in jobs):
+                    return url
+                if jobs and all(job["conclusion"] is not None for job in jobs):
+                    raise ReleaseError(f"Public Action verification completed without a successful job: {url}")
+        except subprocess.CalledProcessError as exc:
+            # A dispatched run or its jobs can take time to appear in the REST API.
+            if not re.search(r"\bHTTP (?:404|5[0-9]{2})\)?\s*$", exc.stderr or "", re.MULTILINE):
+                raise
+        except subprocess.TimeoutExpired:
+            pass
+        time.sleep(min(5, max(0, deadline - time.monotonic())))
     raise ReleaseError(f"Timed out waiting for public Action verification: {url}")
 
 
@@ -282,18 +316,12 @@ def publish(registry: Registry, tag: str, version: str, digest: str, pr: str | N
         assert_release_refs(registry, tag, commit, digest)
         print(f"Verified the existing release {tag} ({digest}).")
         return
+    resuming = staged_release_digest(registry, tag, commit, digest) is not None
     previous_commit = tag_ref(latest, peel=True)
     previous_digest = registry.digest(latest)
     if not previous_commit or not previous_digest:
         raise ReleaseError(f"Could not resolve the Git commit and GHCR digest for {latest}.")
 
-    patch_ref = tag_ref(tag, peel=True)
-    if patch_ref not in (None, commit):
-        raise ReleaseError(f"Release tag {tag} already points to another commit.")
-    patch_aliases = (tag, tag[1:])
-    for alias in patch_aliases:
-        if registry.digest(alias) not in (None, digest):
-            raise ReleaseError(f"GHCR tag {alias} already points to another image.")
     for alias in MAJOR_ALIASES:
         if registry.digest(alias) not in (previous_digest, digest):
             raise ReleaseError(f"GHCR tag {alias} is outside the previous and candidate releases.")
@@ -303,11 +331,20 @@ def publish(registry: Registry, tag: str, version: str, digest: str, pr: str | N
     print(f"Previous v1 release {latest}: {previous_commit}, {previous_digest}", flush=True)
     command("git", "fetch", "--no-tags", "--depth=1", "origin", previous_commit)
 
-    # Keep versioned tags available for resuming a partially completed release.
-    for alias in patch_aliases:
-        registry.point_to(alias, digest, previous=None)
-    if patch_ref is None:
-        push_tag(tag, commit, None)
+    if not resuming:
+        patch_ref = tag_ref(tag, peel=True)
+        if patch_ref not in (None, commit):
+            raise ReleaseError(f"Release tag {tag} already points to another commit.")
+        patch_aliases = (tag, tag[1:])
+        for alias in patch_aliases:
+            if registry.digest(alias) not in (None, digest):
+                raise ReleaseError(f"GHCR tag {alias} already points to another image.")
+
+        # Keep versioned tags available for resuming a partially completed release.
+        for alias in patch_aliases:
+            registry.point_to(alias, digest, previous=None)
+        if patch_ref is None:
+            push_tag(tag, commit, None)
 
     try:
         for alias in MAJOR_ALIASES:
@@ -315,7 +352,7 @@ def publish(registry: Registry, tag: str, version: str, digest: str, pr: str | N
         push_tag("v1", commit, major_ref)
         verification = verify_public_action(commit, version, digest)
         assert_release_refs(registry, tag, commit, digest)
-    except (ReleaseError, subprocess.SubprocessError, URLError, ValueError, KeyError):
+    except (ReleaseError, subprocess.SubprocessError, URLError, ValueError, KeyError, TypeError):
         # Restore only aliases still owned by this attempt. The fixed patch
         # tags let the same run be retried with the same image.
         print(f"Restoring v1 aliases to {latest} where they still point to {tag}.", flush=True)
@@ -364,7 +401,7 @@ def main() -> int:
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         print(f"{exc}\n{exc.stderr or ''}", file=sys.stderr)
         return 1
-    except (ReleaseError, URLError, OSError, ValueError, KeyError) as exc:
+    except (ReleaseError, URLError, OSError, ValueError, KeyError, TypeError) as exc:
         print(f"Release failed: {exc}", file=sys.stderr)
         return 1
     return 0

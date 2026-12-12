@@ -98,7 +98,7 @@ def test_manual_candidate_requires_successful_main_push_ci(tmp_path, monkeypatch
 def test_manual_candidate_matches_the_requested_commit_and_package_version(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     write_pins("1.1.2", "2.13.9", OLD_COMMIT)
-    with pytest.raises(RELEASE.ReleaseError, match="does not match main"):
+    with pytest.raises(RELEASE.ReleaseError, match="does not match the checkout"):
         RELEASE.manual_candidate_version(NEW_COMMIT, OLD_COMMIT, "v1.1.2")
     with pytest.raises(RELEASE.ReleaseError, match="does not match the Action version"):
         RELEASE.manual_candidate_version(NEW_COMMIT, NEW_COMMIT, "v1.1.3")
@@ -165,7 +165,7 @@ class ReleaseState:
         self.latest = "v1.1.1"
         self.git_tags = {"v1": OLD_COMMIT, self.latest: OLD_COMMIT}
         self.image_tags = {tag: OLD_DIGEST for tag in (*RELEASE.MAJOR_ALIASES, self.latest)}
-        self.verification_fails = False
+        self.verification_error: Exception | None = None
         self.release_request_fails = False
         self.accept_failed_request = False
         self.verified = False
@@ -199,8 +199,8 @@ class ReleaseState:
         assert (commit, version, digest) == (self.commit, self.scanner, self.image_digest)
         assert self.git_tags["v1"] == self.git_tags[self.tag] == commit
         assert all(self.image_tags[tag] == digest for tag in (*RELEASE.MAJOR_ALIASES, self.tag, self.tag[1:]))
-        if self.verification_fails:
-            raise RELEASE.ReleaseError("Fixture reported an unexpected scanner version")
+        if self.verification_error is not None:
+            raise self.verification_error
         self.verified = True
         return "https://github.com/NPJigaK/skillspector-action/actions/runs/42"
 
@@ -232,10 +232,11 @@ class ReleaseState:
         RELEASE.publish(self, self.tag, self.scanner, self.image_digest, pr)
 
 
-def test_verification_failure_restores_moving_tags_and_retry_reuses_patch(monkeypatch) -> None:
+@pytest.mark.parametrize("error_type", [RELEASE.ReleaseError, TypeError])
+def test_verification_failure_restores_moving_tags_and_retry_reuses_patch(monkeypatch, error_type) -> None:
     state = ReleaseState(monkeypatch)
-    state.verification_fails = True
-    with pytest.raises(RELEASE.ReleaseError, match="unexpected scanner version"):
+    state.verification_error = error_type("Could not verify the public Action")
+    with pytest.raises(error_type, match="Could not verify"):
         state.publish()
 
     assert state.latest == "v1.1.1"
@@ -243,13 +244,62 @@ def test_verification_failure_restores_moving_tags_and_retry_reuses_patch(monkey
     assert all(state.image_tags[tag] == OLD_DIGEST for tag in RELEASE.MAJOR_ALIASES)
     assert state.image_tags["v1.1.2"] == NEW_DIGEST
 
-    state.verification_fails = False
+    state.verification_error = None
     state.publish()
     assert state.latest == "v1.1.2"
 
     state.verified = False
     state.publish()
     assert not state.verified
+
+
+@pytest.mark.parametrize(
+    ("problem", "error"),
+    [
+        ("", ""),
+        ("ancestor", "must be an ancestor"),
+        ("git", "Staged Git tag"),
+        ("v1.1.2", "Staged GHCR tag v1.1.2"),
+        ("1.1.2", "Staged GHCR tag 1.1.2"),
+    ],
+)
+def test_resume_preserves_the_staged_release(monkeypatch, problem, error) -> None:
+    state = ReleaseState(monkeypatch)
+    controller = "c" * 40
+    monkeypatch.setenv("RELEASE_CONTROLLER_COMMIT", controller)
+    state.git_tags[state.tag] = NEW_COMMIT
+    state.image_tags.update({state.tag: NEW_DIGEST, state.tag[1:]: NEW_DIGEST})
+    if problem == "git":
+        del state.git_tags[state.tag]
+    elif problem in state.image_tags:
+        state.image_tags[problem] = OLD_DIGEST
+    point_to = state.point_to
+
+    def command(*args, timeout=None):
+        if args[:2] == ("git", "merge-base"):
+            assert args == ("git", "merge-base", "--is-ancestor", NEW_COMMIT, controller)
+            if problem == "ancestor":
+                raise subprocess.CalledProcessError(1, args)
+            return ""
+        return state.command(*args, timeout=timeout)
+
+    def move_alias(tag, digest, *, previous):
+        assert tag in RELEASE.MAJOR_ALIASES
+        point_to(tag, digest, previous=previous)
+
+    monkeypatch.setattr(RELEASE, "command", command)
+    monkeypatch.setattr(state, "point_to", move_alias)
+    if error:
+        with pytest.raises(RELEASE.ReleaseError, match=error):
+            state.publish(pr=None)
+        assert state.latest == "v1.1.1"
+        assert state.git_tags["v1"] == OLD_COMMIT
+        assert all(state.image_tags[tag] == OLD_DIGEST for tag in RELEASE.MAJOR_ALIASES)
+    else:
+        state.publish(pr=None)
+        assert state.latest == state.tag
+        assert state.git_tags[state.tag] == NEW_COMMIT
+        assert state.verified
 
 
 @pytest.mark.parametrize("accepted", [False, True])
@@ -369,24 +419,64 @@ def test_tag_drift_during_promotion_preserves_the_external_image(monkeypatch) ->
     assert state.image_tags["v1"] == outside_digest
 
 
-def test_public_verification_is_dispatched_with_exact_release_inputs(monkeypatch) -> None:
+@pytest.mark.parametrize("transient", [False, True])
+def test_public_verification_is_dispatched_with_exact_release_inputs(monkeypatch, transient) -> None:
     monkeypatch.setenv("GITHUB_REPOSITORY", "NPJigaK/skillspector-action")
     api = "repos/NPJigaK/skillspector-action/actions"
+    status_errors = ["gh: Not Found (HTTP 404)", "gh: HTTP 502\n"] if transient else []
+    jobs_errors = [404] if transient else []
+    job_snapshots = [[], [{"conclusion": None}]] if transient else []
+    dispatches = []
+    delays = []
 
     def command(*args, payload=None, timeout=None):
         if args[2] == "--method":
+            dispatches.append(args)
             assert f"{api}/workflows/verify-published-v1.yml/dispatches" in args
             assert payload == {"ref": "main", "inputs": {
                 "release_commit": NEW_COMMIT, "skillspector_version": "2.14.0", "image_digest": NEW_DIGEST,
             }}
             return json.dumps({"workflow_run_id": 42, "html_url": "https://example.com/actions/runs/42"})
         if args[2] == f"{api}/runs/42":
+            if status_errors:
+                raise subprocess.CalledProcessError(1, args, stderr=status_errors.pop(0))
             return json.dumps({"status": "completed", "conclusion": "success"})
         assert args[2] == f"{api}/runs/42/jobs"
-        return json.dumps({"jobs": [{"conclusion": "success"}]})
+        if jobs_errors:
+            raise subprocess.CalledProcessError(1, args, stderr=f"gh: Not Found (HTTP {jobs_errors.pop(0)})")
+        jobs = job_snapshots.pop(0) if job_snapshots else [{"conclusion": "success"}]
+        return json.dumps({"jobs": jobs})
 
     monkeypatch.setattr(RELEASE, "command", command)
+    monkeypatch.setattr(RELEASE.time, "sleep", delays.append)
     assert RELEASE.verify_public_action(NEW_COMMIT, "2.14.0", NEW_DIGEST).endswith("/42")
+    assert len(dispatches) == 1
+    assert len(delays) == (5 if transient else 0)
+
+
+def test_public_verification_stops_reading_at_the_deadline(monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPOSITORY)
+    now = 0
+    timeouts = []
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def command(*args, payload=None, timeout=None):
+        if payload is not None:
+            return json.dumps({"workflow_run_id": 42, "html_url": "https://example.com/actions/runs/42"})
+        assert args[2].endswith("/runs/42")
+        timeouts.append(timeout)
+        raise subprocess.CalledProcessError(1, args, stderr="gh: Not Found (HTTP 404)")
+
+    monkeypatch.setattr(RELEASE, "command", command)
+    monkeypatch.setattr(RELEASE.time, "monotonic", lambda: now)
+    monkeypatch.setattr(RELEASE.time, "sleep", sleep)
+    with pytest.raises(RELEASE.ReleaseError, match="Timed out waiting for public Action verification"):
+        RELEASE.verify_public_action(NEW_COMMIT, "2.14.0", NEW_DIGEST)
+    assert now == 420
+    assert timeouts[0] == 30 and timeouts[-1] == 5
 
 
 def test_release_workflow_runs_after_main_ci_and_smoke_uses_the_public_action() -> None:
@@ -406,6 +496,11 @@ def test_release_workflow_runs_after_main_ci_and_smoke_uses_the_public_action() 
     assert "github.event_name == 'workflow_run'" in publish["if"]
     assert "github.event_name == 'workflow_dispatch' && inputs.publish" in publish["if"]
     assert publish["steps"][0]["with"]["ref"] == "${{ needs.candidate.outputs.commit }}"
+    assert publish["steps"][0]["with"]["fetch-depth"] == "0"
+    for job in (candidate, publish):
+        step = job["steps"][-1]
+        assert "github.event_name == 'workflow_dispatch' && github.sha" in step["env"]["RELEASE_CONTROLLER_COMMIT"]
+        assert 'git show "${RELEASE_CONTROLLER_COMMIT}:scripts/release-skillspector-patch.py"' in step["run"]
     inputs = release_workflow["on"]["workflow_dispatch"]["inputs"]
     assert set(inputs) == {"release_commit", "release_tag", "image_digest", "publish"}
     assert inputs["publish"]["default"] == "false"
