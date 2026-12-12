@@ -2,6 +2,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from skillspector_action.baseline import message_hash
 from skillspector_action.config import Config
 from skillspector_action.runner import (
@@ -138,39 +140,91 @@ def test_run_action_uses_skillspector_v2_issues_and_risk_assessment(tmp_path: Pa
     assert score_code == 1
 
 
-def test_run_skillspector_accepts_risk_exit_code_when_reports_exist(tmp_path: Path, monkeypatch) -> None:
+def _scan_output_paths(command: list[str]) -> tuple[Path, Path]:
+    json_path = Path(command[command.index("--output") + 1])
+    sarif_arg = command[command.index("--report") + 1]
+    assert sarif_arg.startswith("sarif=")
+    return json_path, Path(sarif_arg.removeprefix("sarif="))
+
+
+@pytest.mark.parametrize(("use_llm", "returncode"), [(False, 0), (False, 1), (True, 1)])
+def test_run_skillspector_writes_both_reports_in_one_scan(
+    tmp_path: Path, monkeypatch, use_llm: bool, returncode: int
+) -> None:
+    target = tmp_path / "a skill" / "SKILL.md"
+    calls = []
+    json_report = _v2_report()
+    sarif_report = _v2_sarif()
+    if returncode == 0:
+        json_report = {"risk_assessment": {"score": 0}, "issues": []}
+        sarif_report["runs"][0]["results"] = []
+        del sarif_report["runs"][0]["tool"]["driver"]["rules"]
+
     def fake_run(command: list[str], check: bool) -> subprocess.CompletedProcess:
         assert check is False
-        report_format = command[command.index("--format") + 1]
-        report_path = Path(command[command.index("--output") + 1])
-        report = (
-            {"risk_assessment": {"score": 62, "severity": "HIGH"}, "issues": []}
-            if report_format == "json"
-            else _fake_sarif()
-        )
-        report_path.write_text(json.dumps(report), encoding="utf-8")
-        return subprocess.CompletedProcess(command, 1)
+        calls.append(command)
+        assert command[:3] == ["skillspector", "scan", str(target)]
+        assert ("--no-llm" not in command) == use_llm
+        assert command[command.index("--format") + 1] == "json"
+        json_path, sarif_path = _scan_output_paths(command)
+        json_path.write_text(json.dumps(json_report), encoding="utf-8")
+        sarif_path.write_text(json.dumps(sarif_report), encoding="utf-8")
+        return subprocess.CompletedProcess(command, returncode)
 
     monkeypatch.setattr("skillspector_action.runner.subprocess.run", fake_run)
 
-    result = run_skillspector(tmp_path / "SKILL.md", tmp_path, use_llm=False)
+    result = run_skillspector(target, tmp_path, use_llm=use_llm)
 
-    assert result.json_report["risk_assessment"]["score"] == 62
-    assert result.sarif_report["version"] == "2.1.0"
+    assert len(calls) == 1
+    assert result.json_report == json_report
+    assert result.sarif_report == sarif_report
 
 
-def test_run_skillspector_rejects_risk_exit_code_without_report(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("file_format", "contents", "returncode"),
+    [
+        ("JSON", None, 0),
+        ("SARIF", None, 1),
+        ("JSON", "{", 1),
+        ("SARIF", "{", 0),
+        ("JSON", "{}", 0),
+        ("JSON", '{"issues": [null]}', 0),
+        ("JSON", '{"issues": [{}]}', 0),
+        ("SARIF", "[]", 1),
+        ("SARIF", '{"version": "2.1.0", "runs": []}', 0),
+        ("SARIF", '{"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "s"}}, "results": [{}]}]}', 0),
+    ],
+)
+def test_run_skillspector_rejects_missing_or_invalid_report(
+    tmp_path: Path, monkeypatch, file_format: str, contents: str | None, returncode: int
+) -> None:
     def fake_run(command: list[str], check: bool) -> subprocess.CompletedProcess:
-        return subprocess.CompletedProcess(command, 1)
+        json_path, sarif_path = _scan_output_paths(command)
+        for kind, path, report in [("JSON", json_path, _v2_report()), ("SARIF", sarif_path, _v2_sarif())]:
+            if kind != file_format:
+                path.write_text(json.dumps(report), encoding="utf-8")
+            elif contents is not None:
+                path.write_text(contents, encoding="utf-8")
+        return subprocess.CompletedProcess(command, returncode)
 
     monkeypatch.setattr("skillspector_action.runner.subprocess.run", fake_run)
 
-    try:
+    with pytest.raises(RuntimeError, match=rf"{file_format} report .*SKILL\.md"):
         run_skillspector(tmp_path / "SKILL.md", tmp_path, use_llm=False)
-    except subprocess.CalledProcessError as error:
-        assert error.returncode == 1
-    else:
-        raise AssertionError("missing scanner reports must remain an execution error")
+
+
+def test_run_skillspector_rejects_failed_scan_even_with_reports(tmp_path: Path, monkeypatch) -> None:
+    def fake_run(command: list[str], check: bool) -> subprocess.CompletedProcess:
+        json_path, sarif_path = _scan_output_paths(command)
+        json_path.write_text(json.dumps(_v2_report()), encoding="utf-8")
+        sarif_path.write_text(json.dumps(_v2_sarif()), encoding="utf-8")
+        return subprocess.CompletedProcess(command, 2)
+
+    monkeypatch.setattr("skillspector_action.runner.subprocess.run", fake_run)
+
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        run_skillspector(tmp_path / "SKILL.md", tmp_path, use_llm=False)
+    assert error.value.returncode == 2
 
 
 def test_run_action_empty_targets_succeeds(tmp_path: Path) -> None:
