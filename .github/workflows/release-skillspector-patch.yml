@@ -1,10 +1,27 @@
-name: Release SkillSpector patch
+name: Release SkillSpector Action
 
 on:
   workflow_run:
     workflows: [CI]
     branches: [main]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      release_commit:
+        description: Full commit SHA expected at main.
+        required: true
+        type: string
+      release_tag:
+        description: New Action tag matching the package version, such as v1.1.2.
+        required: true
+        type: string
+      image_digest:
+        description: Candidate digest recorded by the verification run. Required when publishing.
+        type: string
+      publish:
+        description: Promote the verified image and publish the GitHub Release.
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -12,27 +29,35 @@ jobs:
   candidate:
     if: >-
       github.repository == 'NPJigaK/skillspector-action' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository))
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     runs-on: ubuntu-latest
     timeout-minutes: 12
     outputs:
-      pr: ${{ steps.pr.outputs.number }}
+      commit: ${{ steps.source.outputs.commit }}
+      pr: ${{ steps.source.outputs.pr }}
       tag: ${{ steps.candidate.outputs.tag }}
       skillspector_version: ${{ steps.candidate.outputs.skillspector_version }}
       digest: ${{ steps.candidate.outputs.digest }}
     steps:
-      - name: Identify the merged maintenance PR
-        id: pr
+      - name: Select the release commit
+        id: source
         env:
           GH_TOKEN: ${{ github.token }}
-          COMMIT: ${{ github.event.workflow_run.head_sha }}
+          COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            printf 'commit=%s\n' "$COMMIT" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           identity="$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT/pulls" --jq '
             .[] | select(.merged_at != null and .merge_commit_sha == env.COMMIT
               and .base.ref == "main" and .base.repo.full_name == env.GITHUB_REPOSITORY
@@ -40,27 +65,35 @@ jobs:
               and .head.repo.full_name == env.GITHUB_REPOSITORY) | [.number, .base.sha] | @tsv')"
           if [[ -n "$identity" ]]; then
             [[ "$identity" =~ ^([0-9]+)$'\t'([0-9a-f]{40})$ ]]
-            printf 'number=%s\nbase=%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+            printf 'commit=%s\npr=%s\nbase=%s\n' "$COMMIT" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
           else
             echo 'The successful CI run did not build a merged SkillSpector maintenance PR.'
           fi
-      - name: Check out the commit that passed CI
-        if: steps.pr.outputs.number != ''
+      - name: Check out the release commit
+        if: steps.source.outputs.commit != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ steps.source.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify the candidate image by digest
         id: candidate
-        if: steps.pr.outputs.number != ''
+        if: steps.source.outputs.commit != ''
         env:
-          BASE_COMMIT: ${{ steps.pr.outputs.base }}
+          GH_TOKEN: ${{ github.token }}
+          BASE_COMMIT: ${{ steps.source.outputs.base }}
+          EXPECTED_COMMIT: ${{ inputs.release_commit }}
+          EXPECTED_TAG: ${{ inputs.release_tag }}
+          EXPECTED_IMAGE_DIGEST: ${{ inputs.image_digest }}
+          PUBLISH_RELEASE: ${{ inputs.publish }}
         run: python3 scripts/release-skillspector-patch.py candidate
 
   publish:
     needs: candidate
-    if: needs.candidate.outputs.tag != ''
+    if: >-
+      needs.candidate.outputs.tag != '' &&
+      (github.event_name == 'workflow_run' ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish))
     concurrency:
       group: skillspector-patch-promotion
       queue: max
@@ -74,7 +107,7 @@ jobs:
       - name: Check out the release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ needs.candidate.outputs.commit }}
           persist-credentials: false
       - name: Log in to GHCR
         uses: docker/login-action@v4
