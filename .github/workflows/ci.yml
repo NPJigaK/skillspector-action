@@ -32,3 +32,120 @@ jobs:
 
       - name: Smoke test scanner image
         run: bash scripts/smoke-test-image.sh skillspector-action:test
+
+      - name: Prepare artifact test inputs
+        run: |
+          mkdir -p skillspector-results skillspector-ci/clean
+          printf '%s\n' 'Unrelated workspace file.' > skillspector-results/unrelated.txt
+          printf '%s\n' '{"version": 1,' > skillspector-ci/malformed-baseline.json
+          cat > skillspector-ci/clean/SKILL.md <<'SKILL'
+          ---
+          name: summary
+          description: Summarize short text.
+          ---
+
+          # Summary
+
+          Summarize this text.
+          SKILL
+
+      - name: Scan a clean skill
+        id: clean_scan
+        uses: ./
+        with:
+          image: skillspector-action:test
+          path: skillspector-ci/clean
+          artifact-name: report-round-trip-${{ github.run_attempt }}-clean
+
+      - name: Scan a skill that fails policy
+        id: policy_scan
+        uses: ./
+        continue-on-error: true
+        with:
+          image: skillspector-action:test
+          path: tests/fixtures/unsafe-skill
+          fail-on: high
+          artifact-name: report-round-trip-${{ github.run_attempt }}-policy
+
+      - name: Interrupt a scan before report generation
+        id: interrupted_scan
+        uses: ./
+        continue-on-error: true
+        with:
+          image: skillspector-action:test
+          path: skillspector-ci/clean
+          baseline: skillspector-ci/malformed-baseline.json
+          artifact-name: report-round-trip-${{ github.run_attempt }}-interrupted
+
+      - name: Download this attempt's report artifacts
+        id: report_artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/skillspector-downloaded-reports
+          pattern: report-round-trip-${{ github.run_attempt }}-*
+          merge-multiple: false
+
+      - name: Verify scan outcomes and downloaded reports
+        env:
+          CLEAN_SCAN: ${{ toJSON(steps.clean_scan) }}
+          POLICY_SCAN: ${{ toJSON(steps.policy_scan) }}
+          INTERRUPTED_SCAN: ${{ toJSON(steps.interrupted_scan) }}
+          DOWNLOADED_REPORTS: ${{ steps.report_artifacts.outputs.download-path }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          reports = {"json": "results.json", "sarif": "results.sarif", "markdown": "summary.md"}
+          cases = {"clean": "success", "policy": "failure", "interrupted": "failure"}
+          scans = {case: json.loads(os.environ[f"{case.upper()}_SCAN"]) for case in cases}
+          for case, outcome in cases.items():
+              assert scans[case]["outcome"] == outcome, (case, scans[case]["outcome"])
+          interrupted_outputs = scans["interrupted"]["outputs"]
+          assert not any(interrupted_outputs.get(key) for key in reports), interrupted_outputs
+
+          prefix = f"report-round-trip-{os.environ['GITHUB_RUN_ATTEMPT']}"
+          download_dir = Path(os.environ["DOWNLOADED_REPORTS"])
+          artifact_names = {entry.name for entry in download_dir.glob("*")}
+          assert artifact_names == {f"{prefix}-clean", f"{prefix}-policy"}, artifact_names
+
+          runner_temp = Path(os.environ["RUNNER_TEMP"]).resolve()
+          report_parents = set()
+          for case in ("clean", "policy"):
+              artifact = download_dir / f"{prefix}-{case}"
+              artifact_files = {entry.name for entry in artifact.iterdir()}
+              assert artifact_files == set(reports.values()), (case, artifact_files)
+
+              outputs = scans[case]["outputs"]
+              output_paths = {key: Path(outputs[key]) for key in reports}
+              parents = {path.parent.resolve() for path in output_paths.values()}
+              assert len(parents) == 1, (case, parents)
+              parent = parents.pop()
+              assert parent != runner_temp and parent.is_relative_to(runner_temp), (case, parent)
+              report_parents.add(parent)
+
+              for key, filename in reports.items():
+                  output = output_paths[key]
+                  downloaded = artifact / filename
+                  assert output.is_absolute() and output.name == filename, (case, output)
+                  assert output.stat().st_size == downloaded.stat().st_size, (case, filename)
+                  with output.open("rb") as original, downloaded.open("rb") as copy:
+                      original_hash = hashlib.file_digest(original, "sha256").digest()
+                      copied_hash = hashlib.file_digest(copy, "sha256").digest()
+                  assert original_hash == copied_hash, (case, filename)
+
+              summary = json.loads((artifact / reports["json"]).read_text(encoding="utf-8"))
+              count = summary["findings_count"]
+              assert summary["scanned_count"] == 1, (case, summary["scanned_count"])
+              assert count == len(summary["findings"]) == int(outputs["findings-count"]), (case, count)
+              if case == "clean":
+                  assert count == 0, count
+              else:
+                  assert count > 0 and summary["risk_severity"] in {"high", "critical"}, count
+
+          assert len(report_parents) == 2, report_parents
+          legacy_file = Path("skillspector-results/unrelated.txt")
+          assert legacy_file.read_text(encoding="utf-8") == "Unrelated workspace file.\n"
+          PY

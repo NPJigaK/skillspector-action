@@ -85,19 +85,24 @@ runs:
         INPUT_EXCLUDE: ${{ inputs.exclude }}
         INPUT_BASELINE: ${{ inputs.baseline }}
         INPUT_LLM: ${{ inputs.llm }}
-        INPUT_OUTPUT_DIR: skillspector-results
         INPUT_IMAGE: ${{ inputs.image }}
         ACTION_REF: ${{ github.action_ref }}
         ACTION_REPOSITORY: ${{ github.action_repository }}
       run: bash "$GITHUB_ACTION_PATH/scripts/run-action.sh"
 
     - name: Upload SkillSpector reports
-      if: ${{ always() && inputs.artifact-name != '' && steps.scan.outputs.markdown != '' }}
+      if: >-
+        ${{ always() && inputs.artifact-name != '' &&
+        steps.scan.outputs.json != '' && steps.scan.outputs.sarif != '' &&
+        steps.scan.outputs.markdown != '' }}
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.artifact-name }}
-        path: skillspector-results
-        if-no-files-found: warn
+        path: |
+          ${{ steps.scan.outputs.json }}
+          ${{ steps.scan.outputs.sarif }}
+          ${{ steps.scan.outputs.markdown }}
+        if-no-files-found: error
 
     - name: Upload SkillSpector SARIF
       if: ${{ always() && inputs.upload-sarif == 'true' && steps.scan.outputs.sarif != '' }}

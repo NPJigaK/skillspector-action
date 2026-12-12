@@ -132,6 +132,12 @@ and reports zero scans. The run log explains the empty selection.
 | `findings-count` | Finding count after suppressions. |
 | `scanned-count` | Number of skill targets scanned. |
 
+Each Action invocation writes its reports to a fresh directory in the runner's
+temporary storage. Use the absolute `json`, `sarif`, and `markdown` output paths
+in later steps of the same job. The named artifact contains that invocation's
+`results.json`, `results.sarif`, and `summary.md`. Completed scans that fail
+the finding policy also upload their reports.
+
 ## Permissions
 
 For artifact and summary reports only:
