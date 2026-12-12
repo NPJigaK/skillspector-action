@@ -12,6 +12,7 @@ from .baseline import filter_baselined_findings, is_baselined_finding
 from .config import Config
 from .discovery import discover_skill_targets, targets_for_changed_files
 from .gitdiff import changed_files_from_git, fetch_ref
+from .report_paths import ReportPaths
 from .reports import (
     extract_findings,
     highest_severity,
@@ -34,25 +35,31 @@ def run_action(config: Config, scanner: Scanner | None = None) -> int:
     scanner = scanner or run_skillspector
     config.output_dir.mkdir(parents=True, exist_ok=True)
     targets = _discover_targets(config)
+    workspace = config.workspace or Path.cwd()
 
     json_reports: list[dict[str, Any]] = []
     sarif_reports: list[dict[str, Any]] = []
+    sarif_paths: list[ReportPaths] = []
+    active_findings: list[dict[str, Any]] = []
     suppressed_findings: list[dict[str, Any]] = []
 
     with tempfile.TemporaryDirectory(prefix="skillspector-action-") as temp:
         work_dir = Path(temp)
         for target in targets:
+            paths = ReportPaths(workspace, target)
             result = scanner(target, work_dir, config.llm)
             report = dict(result.json_report)
             findings = extract_findings(report)
             active, suppressed = filter_baselined_findings(findings, config.baseline)
             _replace_findings(report, active, had_original_findings=bool(findings))
-            suppressed_findings.extend(suppressed)
+            active_findings.extend(paths.finding_for_output(finding) for finding in active)
+            suppressed_findings.extend(paths.finding_for_output(finding) for finding in suppressed)
             json_reports.append(report)
             sarif_reports.append(_filter_sarif_report(result.sarif_report, config.baseline))
+            sarif_paths.append(paths)
 
-    summary = merge_json_reports(json_reports, suppressed_findings=suppressed_findings)
-    sarif = merge_sarif_reports(sarif_reports)
+    summary = merge_json_reports(json_reports, suppressed_findings=suppressed_findings, findings=active_findings)
+    sarif = merge_sarif_reports(sarif_reports, paths=sarif_paths)
     markdown = render_markdown_summary(summary)
 
     json_path = config.output_dir / "results.json"
@@ -187,6 +194,8 @@ def _update_risk_assessment(
     assessment = report.get("risk_assessment")
     if not isinstance(assessment, dict):
         return
+    assessment = assessment.copy()
+    report["risk_assessment"] = assessment
     if score is not None:
         assessment["score"] = score
     if severity is not None:
@@ -210,14 +219,15 @@ def _finding_score(finding: dict[str, Any]) -> int | None:
 def _filter_sarif_report(report: dict[str, Any], baseline_path: Path | None) -> dict[str, Any]:
     if not baseline_path:
         return report
-    filtered = json.loads(json.dumps(report))
-    for run in filtered.get("runs", []):
-        run["results"] = [
+    runs = []
+    for run in report.get("runs", []):
+        results = [
             result
             for result in run.get("results", [])
             if not is_baselined_finding(_finding_from_sarif_result(result), baseline_path)
         ]
-    return filtered
+        runs.append({**run, "results": results})
+    return {**report, "runs": runs}
 
 
 def _finding_from_sarif_result(result: dict[str, Any]) -> dict[str, Any]:
