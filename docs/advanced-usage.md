@@ -7,13 +7,28 @@ This page covers options most users do not need on their first setup.
 Use `changed-only: true` on pull requests to scan only skill directories touched by the PR.
 
 ```yaml
+- uses: actions/checkout@v7
+  with:
+    fetch-depth: 1
 - uses: NPJigaK/skillspector-action@v1
   with:
     path: .
     changed-only: true
 ```
 
-If the pull request diff cannot be resolved, the action falls back to full skill discovery instead of skipping scans.
+The default checkout scans the PR's merge result against its base commit.
+To scan the PR head directly, set the checkout's `ref` to
+`${{ github.event.pull_request.head.sha }}`. The action then compares the head
+with its merge base.
+
+Git compares commits on the runner and fetches missing history from `origin`
+when needed. Keep the checkout credentials available for Git to use. Use
+`fetch-depth: 0` if later steps lack remote access. The container
+receives the resulting path list and scans the checkout read-only.
+
+A successfully resolved empty diff selects zero skills. If Git cannot
+resolve the PR diff, the run log gives the reason and the action scans all
+skills that match the configured path and exclusions.
 
 ## Report paths
 

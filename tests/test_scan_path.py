@@ -207,3 +207,47 @@ def test_wrapper_checks_the_path_before_creating_the_output_mount(
         assert not old_output.exists()
     assert not list(output_root.iterdir())
     assert not marker.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the composite runs its Docker wrapper on Linux")
+def test_wrapper_mounts_explicit_temporary_inputs_without_mounting_the_runner_temp(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    runner_temp = tmp_path / "runner temp"
+    runner_temp.mkdir()
+    generated_skill = runner_temp / "generated skill"
+    generated_skill.mkdir()
+    baseline = runner_temp / "approval baseline.json"
+    baseline.write_text('{"findings": []}', encoding="utf-8")
+    outputs = runner_temp / "github-output"
+    summary = runner_temp / "github-summary"
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    docker = bin_dir / "docker"
+    docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
+    docker.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+        "GITHUB_WORKSPACE": str(workspace),
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_OUTPUT": str(outputs),
+        "GITHUB_STEP_SUMMARY": str(summary),
+        "INPUT_PATH": str(generated_skill),
+        "INPUT_BASELINE": f"  {baseline}  ",
+        "INPUT_CHANGED_ONLY": "false",
+    }
+    wrapper = Path(__file__).resolve().parents[1] / "scripts" / "run-action.sh"
+
+    result = subprocess.run(["bash", str(wrapper)], cwd=workspace, env=env, capture_output=True, text=True)
+
+    assert result.returncode == 0, result.stderr
+    arguments = result.stdout.splitlines()
+    assert f"INPUT_PATH={generated_skill}" in arguments
+    assert f"INPUT_BASELINE={baseline}" in arguments
+    assert f"{generated_skill}:{generated_skill}:ro" in arguments
+    assert f"{baseline}:{baseline}:ro" in arguments
+    assert f"{outputs}:{outputs}" in arguments
+    assert f"{summary}:{summary}" in arguments
+    assert f"{runner_temp}:{runner_temp}" not in arguments

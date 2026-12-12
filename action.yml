@@ -79,6 +79,8 @@ runs:
       env:
         INPUT_PATH: ${{ inputs.path }}
         INPUT_CHANGED_ONLY: ${{ inputs.changed-only }}
+        SKILLSPECTOR_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        SKILLSPECTOR_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_MIN_SCORE: ${{ inputs.min-score }}
         INPUT_UPLOAD_SARIF: ${{ inputs.upload-sarif }}

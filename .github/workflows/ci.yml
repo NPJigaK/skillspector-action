@@ -33,11 +33,14 @@ jobs:
       - name: Smoke test scanner image
         run: bash scripts/smoke-test-image.sh skillspector-action:test
 
+      - name: Smoke test changed-only pull request scans
+        run: bash scripts/smoke-test-changed-only.sh skillspector-action:test
+
       - name: Prepare artifact test inputs
         run: |
           mkdir -p skillspector-results skillspector-ci/clean
           printf '%s\n' 'Unrelated workspace file.' > skillspector-results/unrelated.txt
-          printf '%s\n' '{"version": 1,' > skillspector-ci/malformed-baseline.json
+          printf '%s\n' '{"version": 1,' > "$RUNNER_TEMP/skillspector-ci-malformed-baseline.json"
           cat > skillspector-ci/clean/SKILL.md <<'SKILL'
           ---
           name: summary
@@ -74,7 +77,7 @@ jobs:
         with:
           image: skillspector-action:test
           path: skillspector-ci/clean
-          baseline: skillspector-ci/malformed-baseline.json
+          baseline: ${{ runner.temp }}/skillspector-ci-malformed-baseline.json
           artifact-name: report-round-trip-${{ github.run_attempt }}-interrupted
 
       - name: Download this attempt's report artifacts
