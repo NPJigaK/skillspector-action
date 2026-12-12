@@ -69,9 +69,10 @@ URIs. `message_hash` is a SHA-256 prefix of the normalized finding message.
 
 An entry for `skills/example/SKILL.md` applies to findings in that file.
 `SKILL.md` refers to a file at the repository root. A legacy entry that used
-`SKILL.md` for a nested skill leaves those findings active and prints a
-migration warning when the scanner finds a matching rule and message. This
-also applies when changed-only scanning selects just one skill.
+`SKILL.md` for a nested skill leaves those findings active. The action
+prints a migration warning when the legacy path, rule, and message match
+the scanner's original finding. This also applies when changed-only
+scanning selects just one skill.
 
 To migrate, inspect the top-level JSON findings or the paths in the warning.
 Replace the old path with the repository-relative path of each finding you
