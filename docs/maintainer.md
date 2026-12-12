@@ -61,6 +61,13 @@ The retry reuses matching versioned tags, compares the moving tags with the
 previous release and candidate, and skips a release superseded by a newer one.
 The promotion log records the previous verified commit and digest.
 
+If the release workflow has been updated since a candidate was staged, dispatch
+the current workflow on **main** with the original release commit, tag, and
+verified image digest. The original commit must be in main's history, have
+passing **CI** on main, and still match the staged Git tag and both versioned
+GHCR tags. Run with publication disabled to recheck the candidate, then enable
+publication with the same inputs to promote the existing tags and verify `@v1`.
+
 For an older manual release left without a GitHub Release, resolve the
 candidate version tag and the latest published release first. Confirm that
 the version in both package files matches the candidate Git tag and that both

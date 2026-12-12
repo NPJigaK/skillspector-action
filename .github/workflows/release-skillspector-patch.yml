@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       release_commit:
-        description: Full commit SHA expected at main.
+        description: Full commit SHA on main, or the commit of a staged release on main.
         required: true
         type: string
       release_tag:
@@ -16,7 +16,7 @@ on:
         required: true
         type: string
       image_digest:
-        description: Candidate digest recorded by the verification run. Required when publishing.
+        description: Verified candidate digest. Required when publishing or resuming a staged release.
         type: string
       publish:
         description: Promote the verified image and publish the GitHub Release.
@@ -52,9 +52,13 @@ jobs:
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
-          COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+          COMMIT: ${{ github.event.workflow_run.head_sha || inputs.release_commit }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ ! "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+              echo 'Provide the full release commit SHA.' >&2
+              exit 1
+            fi
             printf 'commit=%s\n' "$COMMIT" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -86,7 +90,10 @@ jobs:
           EXPECTED_TAG: ${{ inputs.release_tag }}
           EXPECTED_IMAGE_DIGEST: ${{ inputs.image_digest }}
           PUBLISH_RELEASE: ${{ inputs.publish }}
-        run: python3 scripts/release-skillspector-patch.py candidate
+          RELEASE_CONTROLLER_COMMIT: ${{ github.event_name == 'workflow_dispatch' && github.sha || steps.source.outputs.commit }}
+        run: |
+          git show "${RELEASE_CONTROLLER_COMMIT}:scripts/release-skillspector-patch.py" > "$RUNNER_TEMP/release-skillspector-patch.py"
+          python3 "$RUNNER_TEMP/release-skillspector-patch.py" candidate
 
   publish:
     needs: candidate
@@ -108,6 +115,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.candidate.outputs.commit }}
+          fetch-depth: 0
           persist-credentials: false
       - name: Log in to GHCR
         uses: docker/login-action@v4
@@ -122,4 +130,7 @@ jobs:
           SKILLSPECTOR_VERSION: ${{ needs.candidate.outputs.skillspector_version }}
           IMAGE_DIGEST: ${{ needs.candidate.outputs.digest }}
           PR_NUMBER: ${{ needs.candidate.outputs.pr }}
-        run: python3 scripts/release-skillspector-patch.py publish
+          RELEASE_CONTROLLER_COMMIT: ${{ github.event_name == 'workflow_dispatch' && github.sha || needs.candidate.outputs.commit }}
+        run: |
+          git show "${RELEASE_CONTROLLER_COMMIT}:scripts/release-skillspector-patch.py" > "$RUNNER_TEMP/release-skillspector-patch.py"
+          python3 "$RUNNER_TEMP/release-skillspector-patch.py" publish
