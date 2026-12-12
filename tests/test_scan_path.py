@@ -128,7 +128,13 @@ def test_valid_path_selects_a_skill(tmp_path: Path, monkeypatch, changed_only: b
 
     def scanner(target: Path, temporary: Path, use_llm: bool) -> ScanResult:
         calls.append(target)
-        return ScanResult(json_report={"issues": []}, sarif_report={"version": "2.1.0", "runs": []})
+        return ScanResult(
+            json_report={"issues": [], "risk_assessment": {"score": 0}},
+            sarif_report={
+                "version": "2.1.0",
+                "runs": [{"tool": {"driver": {"name": "skillspector"}}, "results": []}],
+            },
+        )
 
     if changed_only:
         monkeypatch.setattr("skillspector_action.runner._changed_files_for_event", lambda _: ["skills/SKILL.md"])
