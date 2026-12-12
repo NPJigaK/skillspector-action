@@ -15,7 +15,7 @@ scan_path="${INPUT_PATH:-.}"
 if [[ "$scan_path" != /* ]]; then
   scan_path="${workspace}/${scan_path}"
 fi
-# Check before creating the output mount, which may be the path the caller supplied.
+# Validate the scan path before allocating a report directory.
 if [[ ! -e "$scan_path" ]]; then
   printf 'Cannot access scan path %q. Check that it exists and is reachable.\n' "$scan_path" >&2
   exit 2
@@ -24,8 +24,8 @@ if [[ ! -d "$scan_path" && ( ! -f "$scan_path" || "${scan_path##*/}" != "SKILL.m
   printf 'The scan path %q must be a directory or a SKILL.md file.\n' "$scan_path" >&2
   exit 2
 fi
-output_dir="${workspace}/${INPUT_OUTPUT_DIR:-skillspector-results}"
-mkdir -p "$output_dir"
+output_root="$(cd -- "${RUNNER_TEMP:-${TMPDIR:-/tmp}}" && pwd -P)"
+output_dir="$(mktemp -d "${output_root}/skillspector-results.XXXXXX")"
 
 docker_args=(
   run
@@ -43,7 +43,7 @@ docker_args=(
   -e INPUT_EXCLUDE
   -e INPUT_BASELINE
   -e INPUT_LLM
-  -e INPUT_OUTPUT_DIR
+  -e "INPUT_OUTPUT_DIR=${output_dir}"
 )
 
 if [[ -n "${RUNNER_TEMP:-}" ]]; then

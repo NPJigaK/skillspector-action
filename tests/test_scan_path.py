@@ -148,19 +148,24 @@ def test_valid_path_selects_a_skill(tmp_path: Path, monkeypatch, changed_only: b
 
 @pytest.mark.skipif(os.name == "nt", reason="the composite runs its Docker wrapper on Linux")
 @pytest.mark.parametrize("kind", ["missing", "unsupported-file", "directory", "manifest"])
-def test_wrapper_checks_the_path_before_creating_the_output_mount(tmp_path: Path, kind: str) -> None:
+@pytest.mark.parametrize("temp_variable", ["RUNNER_TEMP", "TMPDIR"])
+def test_wrapper_checks_the_path_before_creating_the_output_mount(
+    tmp_path: Path, kind: str, temp_variable: str
+) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
+    output_root = tmp_path / "runner temp"
+    output_root.mkdir()
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     docker = bin_dir / "docker"
-    docker.write_text('#!/bin/sh\ntouch "$DOCKER_MARKER"\nexit 0\n', encoding="utf-8")
+    docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$DOCKER_MARKER"\n', encoding="utf-8")
     docker.chmod(0o755)
     marker = tmp_path / "docker-called"
-    output = workspace / "skillspector-results"
-    input_path = output.name
+    old_output = workspace / "skillspector-results"
+    input_path = old_output.name
     if kind == "unsupported-file":
-        output.write_text("caller file\n", encoding="utf-8")
+        old_output.write_text("caller file\n", encoding="utf-8")
     elif kind == "directory":
         input_path = "skills to scan"
         (workspace / input_path).mkdir()
@@ -174,7 +179,8 @@ def test_wrapper_checks_the_path_before_creating_the_output_mount(tmp_path: Path
         "DOCKER_MARKER": str(marker),
         "GITHUB_WORKSPACE": str(workspace),
         "INPUT_PATH": input_path,
-        "INPUT_OUTPUT_DIR": output.name,
+        "RUNNER_TEMP": "",
+        temp_variable: str(output_root),
         "INPUT_LLM": "false",
     }
     wrapper = Path(__file__).resolve().parents[1] / "scripts" / "run-action.sh"
@@ -183,16 +189,21 @@ def test_wrapper_checks_the_path_before_creating_the_output_mount(tmp_path: Path
 
     if kind in {"directory", "manifest"}:
         assert result.returncode == 0, result.stderr
-        assert marker.exists()
-        assert output.is_dir()
+        output_dir, = output_root.iterdir()
+        assert output_dir.is_dir()
+        arguments = marker.read_text(encoding="utf-8").splitlines()
+        assert f"INPUT_OUTPUT_DIR={output_dir}" in arguments
+        assert f"{output_dir}:{output_dir}" in arguments
+        assert not old_output.exists()
         return
 
     assert result.returncode == 2
     assert input_path in result.stderr
     if kind == "unsupported-file":
         assert "must be a directory or a SKILL.md file" in result.stderr
-        assert output.read_text(encoding="utf-8") == "caller file\n"
+        assert old_output.read_text(encoding="utf-8") == "caller file\n"
     else:
         assert "Check that it exists" in result.stderr
-        assert not output.exists()
+        assert not old_output.exists()
+    assert not list(output_root.iterdir())
     assert not marker.exists()

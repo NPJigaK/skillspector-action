@@ -48,11 +48,20 @@ def test_action_metadata_uploads_artifacts_and_sarif() -> None:
     assert "scripts/run-action.sh" in action_text
 
 
-def test_artifact_upload_requires_a_completed_scan_summary() -> None:
+def test_artifact_upload_uses_only_the_three_scan_report_outputs() -> None:
     action = yaml.safe_load(Path("action.yml").read_text(encoding="utf-8"))
     upload = next(step for step in action["runs"]["steps"] if step.get("uses", "").startswith("actions/upload-artifact@"))
 
-    assert upload["if"] == "${{ always() && inputs.artifact-name != '' && steps.scan.outputs.markdown != '' }}"
+    assert upload["if"] == (
+        "${{ always() && inputs.artifact-name != '' && "
+        "steps.scan.outputs.json != '' && steps.scan.outputs.sarif != '' && steps.scan.outputs.markdown != '' }}"
+    )
+    assert upload["with"]["path"].splitlines() == [
+        "${{ steps.scan.outputs.json }}",
+        "${{ steps.scan.outputs.sarif }}",
+        "${{ steps.scan.outputs.markdown }}",
+    ]
+    assert upload["with"]["if-no-files-found"] == "error"
 
 
 def test_run_action_script_resolves_sha_pinned_image() -> None:
