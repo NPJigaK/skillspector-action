@@ -27,6 +27,53 @@ fi
 output_root="$(cd -- "${RUNNER_TEMP:-${TMPDIR:-/tmp}}" && pwd -P)"
 output_dir="$(mktemp -d "${output_root}/skillspector-results.XXXXXX")"
 
+changed_only="${INPUT_CHANGED_ONLY:-false}"
+changed_path_args=()
+if [[ "${changed_only,,}" =~ ^[[:space:]]*(true|yes|on|1)[[:space:]]*$ ]]; then
+  if changed_paths="$(mktemp "${output_root}/skillspector-changed-paths.XXXXXX")"; then
+    trap 'rm -f -- "$changed_paths"' EXIT
+    if bash "$(dirname -- "${BASH_SOURCE[0]}")/resolve-pr-changes.sh" "$workspace" > "$changed_paths"; then
+      changed_path_args=(-v "${changed_paths}:${changed_paths}:ro" -e "SKILLSPECTOR_CHANGED_PATHS_FILE=${changed_paths}")
+    else
+      changed_only=false
+    fi
+  else
+    printf '%s\n' 'Changed-only fallback. Could not allocate the changed-path list. Scanning all matching skills.' >&2
+    changed_only=false
+  fi
+fi
+
+# A workflow can pass generated skills or a baseline from its temporary storage.
+runner_input_path() {
+  [[ -n "${RUNNER_TEMP:-}" ]] || return 1
+  local resolved
+  IFS= read -r -d '' resolved < <(realpath -ez -- "$1" 2>/dev/null) || return 1
+  [[ "$resolved" == "$output_root" || "$resolved" == "$output_root/"* ]] || return 1
+  printf '%s\0' "$resolved"
+}
+
+input_path="${INPUT_PATH:-.}"
+input_baseline="${INPUT_BASELINE:-}"
+input_mounts=()
+scan_mount=""
+if IFS= read -r -d '' scan_mount < <(runner_input_path "$scan_path"); then
+  input_path="$scan_mount"
+  input_mounts+=(-v "${scan_mount}:${scan_mount}:ro")
+fi
+baseline_path="${input_baseline#"${input_baseline%%[![:space:]]*}"}"
+baseline_path="${baseline_path%"${baseline_path##*[![:space:]]}"}"
+if [[ -n "$baseline_path" ]]; then
+  if [[ "$baseline_path" != /* ]]; then
+    baseline_path="${workspace}/${baseline_path}"
+  fi
+  if IFS= read -r -d '' baseline_mount < <(runner_input_path "$baseline_path"); then
+    input_baseline="$baseline_mount"
+    if [[ "$baseline_mount" != "$scan_mount" ]]; then
+      input_mounts+=(-v "${baseline_mount}:${baseline_mount}:ro")
+    fi
+  fi
+fi
+
 docker_args=(
   run
   --rm
@@ -34,29 +81,28 @@ docker_args=(
   -v "${output_dir}:${output_dir}"
   -w "${workspace}"
   -e "GITHUB_WORKSPACE=${workspace}"
-  -e GITHUB_EVENT_NAME
-  -e GITHUB_EVENT_PATH
-  -e INPUT_PATH
-  -e INPUT_CHANGED_ONLY
+  -e "INPUT_PATH=${input_path}"
+  -e "INPUT_CHANGED_ONLY=${changed_only}"
   -e INPUT_FAIL_ON
   -e INPUT_MIN_SCORE
   -e INPUT_EXCLUDE
-  -e INPUT_BASELINE
+  -e "INPUT_BASELINE=${input_baseline}"
   -e INPUT_LLM
   -e "INPUT_OUTPUT_DIR=${output_dir}"
+  "${changed_path_args[@]}"
+  "${input_mounts[@]}"
 )
 
-if [[ -n "${RUNNER_TEMP:-}" ]]; then
-  docker_args+=(-v "${RUNNER_TEMP}:${RUNNER_TEMP}" -e RUNNER_TEMP)
-fi
-
-if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-  docker_args+=(-e GITHUB_OUTPUT)
-fi
-
-if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-  docker_args+=(-e GITHUB_STEP_SUMMARY)
-fi
+# Keep the runner's checkout credentials on the host.
+for command_file in GITHUB_OUTPUT GITHUB_STEP_SUMMARY; do
+  if [[ -n "${!command_file:-}" ]]; then
+    path="${!command_file}"
+    if [[ ! -e "$path" ]]; then
+      touch -- "$path"
+    fi
+    docker_args+=(-v "${path}:${path}" -e "$command_file")
+  fi
+done
 
 if [[ "${INPUT_LLM:-false}" == "true" ]]; then
   for secret_name in OPENAI_API_KEY NVIDIA_API_KEY NGC_API_KEY; do

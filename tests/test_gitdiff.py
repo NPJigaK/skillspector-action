@@ -40,10 +40,7 @@ def _commit(repo: Path) -> str:
     return _git(repo, "rev-parse", "HEAD").decode("ascii").strip()
 
 
-def _run_changed_scan(repo: Path, root: Path, base: str, excludes: list[str] | None = None) -> list[Path]:
-    event_path = repo.parent / "event.json"
-    event_path.write_text(json.dumps({"pull_request": {"base": {"sha": base}}}), encoding="utf-8")
-    output_dir = repo.parent / "results"
+def _scanned_targets(config: Config) -> list[Path]:
     scanned = []
 
     def scanner(target: Path, work_dir: Path, use_llm: bool) -> ScanResult:
@@ -56,19 +53,58 @@ def _run_changed_scan(repo: Path, root: Path, base: str, excludes: list[str] | N
             },
         )
 
-    config = Config(
-        path=root,
-        output_dir=output_dir,
-        workspace=repo,
-        changed_only=True,
-        excludes=excludes or [],
-        event_name="pull_request",
-        event_path=event_path,
-    )
     assert run_action(config, scanner=scanner) == 0
-    report = json.loads((output_dir / "results.json").read_text(encoding="utf-8"))
+    report = json.loads((config.output_dir / "results.json").read_text(encoding="utf-8"))
     assert report["scanned_count"] == len(scanned)
     return scanned
+
+
+def _run_changed_scan(repo: Path, root: Path, base: str, excludes: list[str] | None = None) -> list[Path]:
+    event_path = repo.parent / "event.json"
+    event_path.write_text(json.dumps({"pull_request": {"base": {"sha": base}}}), encoding="utf-8")
+    return _scanned_targets(
+        Config(
+            path=root,
+            output_dir=repo.parent / "results",
+            workspace=repo,
+            changed_only=True,
+            excludes=excludes or [],
+            event_name="pull_request",
+            event_path=event_path,
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        ("skills/翻訳/notes.md\0".encode(), ["翻訳"]),
+        (b"", []),
+        (b"skills/alpha/notes.md", ["alpha", "翻訳"]),
+        (None, ["alpha", "翻訳"]),
+    ],
+)
+def test_prepared_paths_preserve_empty_and_unusable_diffs_without_git(
+    tmp_path: Path, capsys, data: bytes | None, expected: list[str]
+) -> None:
+    workspace = tmp_path / "checkout"
+    _skill(workspace, "skills/翻訳")
+    _skill(workspace, "skills/alpha")
+    changed_paths = tmp_path / "changed-paths"
+    if data is not None:
+        changed_paths.write_bytes(data)
+    config = Config.from_env(
+        {
+            "INPUT_CHANGED_ONLY": "true",
+            "INPUT_OUTPUT_DIR": str(tmp_path / "results"),
+            "SKILLSPECTOR_CHANGED_PATHS_FILE": str(changed_paths),
+        },
+        workspace=workspace,
+    )
+
+    assert [target.name for target in _scanned_targets(config)] == expected
+    fallback = "Changed-only fallback." in capsys.readouterr().err
+    assert fallback == (expected == ["alpha", "翻訳"])
 
 
 def test_changed_files_from_git_returns_changed_paths(repo: Path) -> None:

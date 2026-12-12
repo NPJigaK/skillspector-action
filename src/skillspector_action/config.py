@@ -24,6 +24,7 @@ class Config:
     workspace: Path | None = None
     event_name: str = ""
     event_path: Path | None = None
+    changed_paths_file: Path | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, workspace: Path | None = None) -> "Config":
@@ -36,6 +37,7 @@ class Config:
         min_score = _optional_int(source.get("INPUT_MIN_SCORE", ""))
         baseline_value = source.get("INPUT_BASELINE", "").strip()
         event_path_value = source.get("GITHUB_EVENT_PATH", "").strip()
+        changed_paths_value = source.get("SKILLSPECTOR_CHANGED_PATHS_FILE", "")
 
         return cls(
             path=_resolve_under_workspace(source.get("INPUT_PATH", "."), workspace_path),
@@ -49,6 +51,7 @@ class Config:
             workspace=workspace_path,
             event_name=source.get("GITHUB_EVENT_NAME", ""),
             event_path=Path(event_path_value) if event_path_value else None,
+            changed_paths_file=Path(changed_paths_value) if changed_paths_value else None,
         )
 
     def validate_scan_path(self) -> None:

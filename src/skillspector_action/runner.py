@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,7 @@ from typing import Any, Callable
 from .baseline import RepositoryBaseline
 from .config import Config
 from .discovery import discover_skill_targets, targets_for_changed_files
-from .gitdiff import changed_files_from_git, fetch_ref
+from .gitdiff import changed_files_from_git, decode_changed_paths, fetch_ref
 from .report_paths import ReportPaths
 from .report_validation import ScanReportError, validate_scan_reports
 from .reports import (
@@ -158,16 +159,35 @@ def _discover_targets(config: Config) -> list[Path]:
 
 
 def _changed_files_for_event(config: Config) -> list[str] | None:
+    if config.changed_paths_file is not None:
+        try:
+            return decode_changed_paths(config.changed_paths_file.read_bytes())
+        except (OSError, ValueError):
+            return _changed_only_fallback("The prepared changed-path list is missing or invalid.")
     if config.event_name not in {"pull_request", "pull_request_target"} or not config.event_path:
-        return None
+        return _changed_only_fallback("A pull request event is unavailable.")
     workspace = config.workspace or Path.cwd()
     try:
         event = json.loads(config.event_path.read_text(encoding="utf-8"))
         base_sha = event["pull_request"]["base"]["sha"]
-        fetch_ref(workspace, "origin", base_sha)
-        return changed_files_from_git(workspace, base_sha)
-    except (OSError, KeyError, json.JSONDecodeError, subprocess.CalledProcessError):
-        return None
+        if not isinstance(base_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", base_sha):
+            return _changed_only_fallback("The pull request base commit is missing or invalid.")
+    except (OSError, KeyError, TypeError, ValueError):
+        return _changed_only_fallback("The pull request event could not be read.")
+
+    try:
+        try:
+            return changed_files_from_git(workspace, base_sha)
+        except subprocess.CalledProcessError:
+            if not fetch_ref(workspace, "origin", base_sha):
+                raise
+            return changed_files_from_git(workspace, base_sha)
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return _changed_only_fallback("Git could not compare the pull request commits.")
+
+
+def _changed_only_fallback(reason: str) -> None:
+    print(f"Changed-only fallback. {reason} Scanning all matching skills.", file=sys.stderr)
 
 
 def _files_relative_to_scan_root(config: Config, changed_files: list[str]) -> list[str]:
