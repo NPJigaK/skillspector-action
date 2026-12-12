@@ -48,7 +48,13 @@ def _run_changed_scan(repo: Path, root: Path, base: str, excludes: list[str] | N
 
     def scanner(target: Path, work_dir: Path, use_llm: bool) -> ScanResult:
         scanned.append(target)
-        return ScanResult(json_report={"issues": []}, sarif_report={"version": "2.1.0", "runs": []})
+        return ScanResult(
+            json_report={"issues": [], "risk_assessment": {"score": 0}},
+            sarif_report={
+                "version": "2.1.0",
+                "runs": [{"tool": {"driver": {"name": "skillspector"}}, "results": []}],
+            },
+        )
 
     config = Config(
         path=root,
