@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 import yaml
 
-
 ROOT = Path(__file__).parents[1]
 SPEC = importlib.util.spec_from_file_location(
     "release_skillspector_patch", ROOT / "scripts/release-skillspector-patch.py"
@@ -19,6 +18,14 @@ OLD_COMMIT = "a" * 40
 NEW_COMMIT = "b" * 40
 OLD_DIGEST = "sha256:" + "a" * 64
 NEW_DIGEST = "sha256:" + "b" * 64
+REPOSITORY = "NPJigaK/skillspector-action"
+
+
+def write_pins(action: str, scanner: str, sha: str) -> None:
+    Path("src/skillspector_action").mkdir(parents=True, exist_ok=True)
+    Path("Dockerfile").write_text(f"ARG SKILLSPECTOR_VERSION={scanner}\nARG SKILLSPECTOR_REF={sha}\n")
+    Path("pyproject.toml").write_text(f'[project]\nversion = "{action}"\n')
+    Path("src/skillspector_action/__init__.py").write_text(f'__version__ = "{action}"\n')
 
 
 def test_candidate_compares_the_entire_merged_pr(tmp_path, monkeypatch) -> None:
@@ -31,12 +38,6 @@ def test_candidate_compares_the_entire_merged_pr(tmp_path, monkeypatch) -> None:
         RELEASE.command("git", "add", ".")
         RELEASE.command("git", "-c", "commit.gpgsign=false", "commit", "-qm", message)
 
-    def write_pins(action: str, scanner: str, sha: str) -> None:
-        Path("Dockerfile").write_text(f"ARG SKILLSPECTOR_VERSION={scanner}\nARG SKILLSPECTOR_REF={sha}\n")
-        Path("pyproject.toml").write_text(f'[project]\nversion = "{action}"\n')
-        Path("src/skillspector_action/__init__.py").write_text(f'__version__ = "{action}"\n')
-
-    Path("src/skillspector_action").mkdir(parents=True)
     write_pins("1.1.1", "2.13.9", OLD_COMMIT)
     commit("Previous Action release")
     base = RELEASE.command("git", "rev-parse", "HEAD")
@@ -52,6 +53,113 @@ def test_candidate_compares_the_entire_merged_pr(tmp_path, monkeypatch) -> None:
     assert RELEASE.candidate_version(base) == ("v1.1.2", "2.14.0", NEW_COMMIT)
 
 
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {},
+        {"head_sha": OLD_COMMIT},
+        {"head_branch": "oneoff/candidate"},
+        {"event": "pull_request"},
+        {"conclusion": "failure"},
+        {"head_repository": {"full_name": "fork/skillspector-action"}},
+    ],
+)
+def test_manual_candidate_requires_successful_main_push_ci(tmp_path, monkeypatch, overrides: dict) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPOSITORY)
+    write_pins("1.1.2", "2.13.9", OLD_COMMIT)
+    run = {
+        "head_sha": NEW_COMMIT,
+        "head_branch": "main",
+        "event": "push",
+        "conclusion": "success",
+        "head_repository": {"full_name": REPOSITORY},
+        **overrides,
+    }
+
+    def command(*args, timeout):
+        assert args == (
+            "gh", "api", "--method", "GET", f"repos/{REPOSITORY}/actions/workflows/ci.yml/runs",
+            "-f", "branch=main", "-f", "event=push", "-f", f"head_sha={NEW_COMMIT}", "-f", "status=success",
+        )
+        return json.dumps({"workflow_runs": [run]})
+
+    monkeypatch.setattr(RELEASE, "command", command)
+
+    if overrides:
+        with pytest.raises(RELEASE.ReleaseError, match="CI must pass"):
+            RELEASE.manual_candidate_version(NEW_COMMIT, NEW_COMMIT, "v1.1.2")
+    else:
+        assert RELEASE.manual_candidate_version(NEW_COMMIT, NEW_COMMIT, "v1.1.2") == (
+            "v1.1.2", "2.13.9", OLD_COMMIT,
+        )
+
+
+def test_manual_candidate_matches_the_requested_commit_and_package_version(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    write_pins("1.1.2", "2.13.9", OLD_COMMIT)
+    with pytest.raises(RELEASE.ReleaseError, match="does not match main"):
+        RELEASE.manual_candidate_version(NEW_COMMIT, OLD_COMMIT, "v1.1.2")
+    with pytest.raises(RELEASE.ReleaseError, match="does not match the Action version"):
+        RELEASE.manual_candidate_version(NEW_COMMIT, NEW_COMMIT, "v1.1.3")
+
+    Path("src/skillspector_action/__init__.py").write_text('__version__ = "1.1.1"\n')
+    with pytest.raises(RELEASE.ReleaseError, match="must match"):
+        RELEASE.manual_candidate_version(NEW_COMMIT, NEW_COMMIT, "v1.1.2")
+
+
+@pytest.mark.parametrize(
+    ("publish", "expected_digest", "error"),
+    [
+        ("false", "", None),
+        ("true", "", "requires the verified candidate"),
+        ("true", OLD_DIGEST, "Verify the candidate again"),
+        ("true", NEW_DIGEST, None),
+    ],
+)
+def test_manual_verification_checks_digest_before_smoke(tmp_path, monkeypatch, publish, expected_digest, error) -> None:
+    output = tmp_path / "workflow-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("EXPECTED_COMMIT", NEW_COMMIT)
+    monkeypatch.setenv("EXPECTED_TAG", "v1.1.2")
+    monkeypatch.setenv("PUBLISH_RELEASE", publish)
+    monkeypatch.setenv("EXPECTED_IMAGE_DIGEST", expected_digest)
+    monkeypatch.setattr(RELEASE, "manual_candidate_version", lambda *_: ("v1.1.2", "2.13.9", OLD_COMMIT))
+    image = f"{RELEASE.IMAGE}@{NEW_DIGEST}"
+    smoke_commands = []
+
+    class CandidateRegistry:
+        def digest(self, ref: str) -> str | None:
+            assert ref in {"v1.1.2", f"sha-{NEW_COMMIT}"}
+            return NEW_DIGEST if ref.startswith("sha-") else None
+
+    def command(*args):
+        if args[:2] == ("git", "rev-parse") or args[:3] == ("docker", "image", "inspect"):
+            return NEW_COMMIT
+        assert args[:2] == ("docker", "run") and image in args
+        return '1.1.2\n' + json.dumps({"vcs_info": {"commit_id": OLD_COMMIT}})
+
+    def run(args, check):
+        assert check
+        smoke_commands.append(args)
+
+    monkeypatch.setattr(RELEASE, "command", command)
+    monkeypatch.setattr(RELEASE.subprocess, "run", run)
+
+    if error:
+        with pytest.raises(RELEASE.ReleaseError, match=error):
+            RELEASE.verify_candidate(CandidateRegistry())
+        assert not smoke_commands
+        assert not output.exists()
+    else:
+        RELEASE.verify_candidate(CandidateRegistry())
+        assert smoke_commands == [["docker", "pull", image], ["bash", "scripts/smoke-test-image.sh", image]]
+        assert output.read_text().splitlines() == [
+            "tag=v1.1.2", "skillspector_version=2.13.9", f"digest={NEW_DIGEST}",
+        ]
+
+
 class ReleaseState:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.latest = "v1.1.1"
@@ -61,6 +169,7 @@ class ReleaseState:
         self.release_request_fails = False
         self.accept_failed_request = False
         self.verified = False
+        self.set_candidate("v1.1.2", NEW_COMMIT, NEW_DIGEST, "2.14.0")
         monkeypatch.setattr(RELEASE, "tag_ref", self.tag_ref)
         monkeypatch.setattr(RELEASE, "push_tag", self.push_tag)
         monkeypatch.setattr(RELEASE, "verify_public_action", self.verify)
@@ -76,13 +185,20 @@ class ReleaseState:
     def digest(self, tag: str) -> str | None:
         return self.image_tags.get(tag)
 
-    def point_to(self, tag: str, digest: str) -> None:
-        self.image_tags[tag] = digest
+    def point_to(self, tag: str, digest: str, *, previous: str | None) -> None:
+        RELEASE.Registry.point_to(self, tag, digest, previous=previous)
+
+    def set_candidate(self, tag: str, commit: str, digest: str, scanner: str) -> None:
+        self.tag = tag
+        self.commit = commit
+        self.image_digest = digest
+        self.scanner = scanner
+        self.verified = False
 
     def verify(self, commit: str, version: str, digest: str) -> str:
-        assert (commit, version, digest) == (NEW_COMMIT, "2.14.0", NEW_DIGEST)
-        assert self.git_tags["v1"] == self.git_tags["v1.1.2"] == NEW_COMMIT
-        assert all(self.image_tags[tag] == NEW_DIGEST for tag in (*RELEASE.MAJOR_ALIASES, "v1.1.2", "1.1.2"))
+        assert (commit, version, digest) == (self.commit, self.scanner, self.image_digest)
+        assert self.git_tags["v1"] == self.git_tags[self.tag] == commit
+        assert all(self.image_tags[tag] == digest for tag in (*RELEASE.MAJOR_ALIASES, self.tag, self.tag[1:]))
         if self.verification_fails:
             raise RELEASE.ReleaseError("Fixture reported an unexpected scanner version")
         self.verified = True
@@ -90,15 +206,21 @@ class ReleaseState:
 
     def command(self, *args: str, timeout: int | None = None) -> str:
         if args[:2] == ("git", "rev-parse"):
-            return NEW_COMMIT
+            return self.commit
         if args[:2] == ("git", "fetch"):
-            assert args[-1] == OLD_COMMIT
+            assert args[-1] == self.git_tags[self.latest]
+            return ""
+        if args[:4] == ("docker", "buildx", "imagetools", "create"):
+            image = RELEASE.IMAGE
+            tag = args[args.index("--tag") + 1].removeprefix(f"{image}:")
+            self.image_tags[tag] = args[-1].removeprefix(f"{image}@")
             return ""
         if args[:3] == ("gh", "release", "view"):
             return self.latest
         if args[:3] == ("gh", "release", "create"):
             assert self.verified
             assert "https://github.com/NPJigaK/skillspector-action/actions/runs/42" in args[-1]
+            assert self.commit in args[-1] and self.image_digest in args[-1]
             if not self.release_request_fails or self.accept_failed_request:
                 self.latest = args[3]
             if self.release_request_fails:
@@ -106,8 +228,8 @@ class ReleaseState:
             return ""
         raise AssertionError(args)
 
-    def publish(self) -> None:
-        RELEASE.publish(self, "v1.1.2", "2.14.0", NEW_DIGEST, "97")
+    def publish(self, pr: str | None = "97") -> None:
+        RELEASE.publish(self, self.tag, self.scanner, self.image_digest, pr)
 
 
 def test_verification_failure_restores_moving_tags_and_retry_reuses_patch(monkeypatch) -> None:
@@ -156,6 +278,97 @@ def test_patch_tag_conflict_leaves_moving_tags_untouched(monkeypatch) -> None:
     assert all(state.image_tags[tag] == OLD_DIGEST for tag in RELEASE.MAJOR_ALIASES)
 
 
+@pytest.mark.parametrize("legacy_incomplete", [False, True])
+def test_manual_release_allows_the_next_automatic_patch(monkeypatch, legacy_incomplete: bool) -> None:
+    state = ReleaseState(monkeypatch)
+    next_commit = "c" * 40
+    next_digest = "sha256:" + "c" * 64
+
+    if legacy_incomplete:
+        # The old manual process left tags on v1.1.2 and the latest GitHub Release on v1.1.1.
+        state.git_tags.update({"v1": NEW_COMMIT, "v1.1.2": NEW_COMMIT})
+        state.image_tags.update({tag: NEW_DIGEST for tag in ("v1.1.2", "1.1.2", *RELEASE.MAJOR_ALIASES)})
+        state.set_candidate("v1.1.3", next_commit, next_digest, "2.14.1")
+        with pytest.raises(RELEASE.ReleaseError, match="outside the previous and candidate releases"):
+            state.publish()
+        assert state.latest == "v1.1.1"
+        assert state.git_tags["v1"] == NEW_COMMIT
+        assert "v1.1.3" not in state.image_tags
+
+        # Reconcile the old publication by recording the already verified tags in GitHub Releases.
+        RELEASE.assert_release_refs(state, "v1.1.2", NEW_COMMIT, NEW_DIGEST)
+        state.latest = "v1.1.2"
+    else:
+        state.set_candidate("v1.1.2", NEW_COMMIT, NEW_DIGEST, "2.13.9")
+        state.publish(pr=None)
+    assert state.latest == "v1.1.2"
+    assert state.git_tags["v1"] == NEW_COMMIT
+    assert state.image_tags["latest"] == NEW_DIGEST
+
+    state.set_candidate("v1.1.3", next_commit, next_digest, "2.14.1")
+    state.publish()
+    assert state.latest == "v1.1.3"
+    assert state.git_tags["v1"] == next_commit
+    assert state.image_tags["v1"] == next_digest
+
+    state.set_candidate("v1.1.2", NEW_COMMIT, NEW_DIGEST, "2.13.9")
+    state.publish(pr=None)
+    assert not state.verified
+    assert state.latest == "v1.1.3"
+    assert state.git_tags["v1"] == next_commit
+    assert state.image_tags["v1"] == next_digest
+
+
+def test_retry_of_published_release_reports_alias_drift(monkeypatch) -> None:
+    state = ReleaseState(monkeypatch)
+    state.publish()
+    state.image_tags["v1"] = OLD_DIGEST
+
+    with pytest.raises(RELEASE.ReleaseError, match="GHCR tag v1 does not match verified digest"):
+        state.publish()
+
+    assert state.latest == "v1.1.2"
+    assert state.image_tags["v1"] == OLD_DIGEST
+
+
+def test_tag_drift_after_public_verification_blocks_the_release(monkeypatch) -> None:
+    state = ReleaseState(monkeypatch)
+    outside_digest = "sha256:" + "c" * 64
+
+    def verify(*args):
+        url = state.verify(*args)
+        state.image_tags["v1"] = outside_digest
+        return url
+
+    monkeypatch.setattr(RELEASE, "verify_public_action", verify)
+    with pytest.raises(RELEASE.ReleaseError, match="GHCR tag v1 does not match verified digest"):
+        state.publish()
+
+    assert state.latest == "v1.1.1"
+    assert state.git_tags["v1"] == OLD_COMMIT
+    assert state.image_tags["v1"] == outside_digest
+    assert state.image_tags["latest"] == OLD_DIGEST
+
+
+def test_tag_drift_during_promotion_preserves_the_external_image(monkeypatch) -> None:
+    state = ReleaseState(monkeypatch)
+    outside_digest = "sha256:" + "c" * 64
+
+    def command(*args, **kwargs):
+        result = state.command(*args, **kwargs)
+        if args[:2] == ("git", "fetch"):
+            state.image_tags["v1"] = outside_digest
+        return result
+
+    monkeypatch.setattr(RELEASE, "command", command)
+    with pytest.raises(RELEASE.ReleaseError, match="GHCR tag v1 changed before it could be updated"):
+        state.publish()
+
+    assert state.latest == "v1.1.1"
+    assert state.git_tags["v1"] == OLD_COMMIT
+    assert state.image_tags["v1"] == outside_digest
+
+
 def test_public_verification_is_dispatched_with_exact_release_inputs(monkeypatch) -> None:
     monkeypatch.setenv("GITHUB_REPOSITORY", "NPJigaK/skillspector-action")
     api = "repos/NPJigaK/skillspector-action/actions"
@@ -186,7 +399,17 @@ def test_release_workflow_runs_after_main_ci_and_smoke_uses_the_public_action() 
     assert "github.event.workflow_run.conclusion == 'success'" in candidate["if"]
     assert "github.event.workflow_run.event == 'push'" in candidate["if"]
     assert ".head.ref == \"automation/update-skillspector\"" in candidate["steps"][0]["run"]
-    assert release_workflow["jobs"]["publish"]["needs"] == "candidate"
+    assert "github.ref == 'refs/heads/main'" in candidate["if"]
+    publish = release_workflow["jobs"]["publish"]
+    assert publish["needs"] == "candidate"
+    assert publish["concurrency"]["group"] == "skillspector-patch-promotion"
+    assert "github.event_name == 'workflow_run'" in publish["if"]
+    assert "github.event_name == 'workflow_dispatch' && inputs.publish" in publish["if"]
+    assert publish["steps"][0]["with"]["ref"] == "${{ needs.candidate.outputs.commit }}"
+    inputs = release_workflow["on"]["workflow_dispatch"]["inputs"]
+    assert set(inputs) == {"release_commit", "release_tag", "image_digest", "publish"}
+    assert inputs["publish"]["default"] == "false"
+    assert inputs["publish"]["type"] == "boolean"
 
     verifier = yaml.load((workflows / "verify-published-v1.yml").read_text(), Loader=yaml.BaseLoader)
     assert verifier["permissions"] == {"contents": "read"}
