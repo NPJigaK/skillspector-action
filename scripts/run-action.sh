@@ -20,7 +20,7 @@ docker_args=(
   -v "${workspace}:${workspace}:ro"
   -v "${output_dir}:${output_dir}"
   -w "${workspace}"
-  -e GITHUB_WORKSPACE
+  -e "GITHUB_WORKSPACE=${workspace}"
   -e GITHUB_EVENT_NAME
   -e GITHUB_EVENT_PATH
   -e INPUT_PATH
