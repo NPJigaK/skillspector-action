@@ -77,3 +77,11 @@ For high-security workflows, pin actions to full commit SHAs:
 ```
 
 When called by a full commit SHA, the action resolves the matching runtime image tag for that commit.
+
+## Scanner reports and exit status
+
+The JSON report needs a findings array and a risk score. The action checks `filtered_findings`, `findings`, and `issues` in that order and requires an array at the first non-null field. Each finding needs a nonempty rule ID (`rule_id`, `ruleId`, `rule`, or `id`) and a recognized severity. The score comes from `risk_score`, `score`, or `risk_assessment.score`. Scores are integers from 0 to 100, with decimal strings accepted for compatibility. The action validates finding scores and report-level severities when present.
+
+SARIF needs version 2.1.0 and at least one run. Every run needs a tool driver name and a results array. Every result needs a rule ID and message text. Empty findings and results arrays are valid. An execution flag in either report must be a boolean and indicate success when supplied.
+
+The scan exits with code 0 when it succeeds and the finding policy permits the result. A result that crosses a configured policy threshold exits with code 1. If the scanner fails or produces an invalid report, the scan prints the target and error, then exits with code 2 before writing a scan summary. Report errors include the failing field when the report can be parsed.

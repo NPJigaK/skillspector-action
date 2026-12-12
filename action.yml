@@ -92,7 +92,7 @@ runs:
       run: bash "$GITHUB_ACTION_PATH/scripts/run-action.sh"
 
     - name: Upload SkillSpector reports
-      if: ${{ always() && inputs.artifact-name != '' }}
+      if: ${{ always() && inputs.artifact-name != '' && steps.scan.outputs.markdown != '' }}
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.artifact-name }}

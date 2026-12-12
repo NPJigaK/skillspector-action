@@ -137,18 +137,22 @@ def _risk_severity(report: dict[str, Any]) -> Any:
 
 
 def extract_findings(report: dict[str, Any]) -> list[dict[str, Any]]:
-    findings = report.get("filtered_findings")
-    if findings is None:
-        findings = report.get("findings")
-    if findings is None:
-        findings = report.get("issues")
+    field = findings_field(report)
+    findings = report[field] if field is not None else None
     return [_normalize_finding(finding) for finding in findings or [] if isinstance(finding, dict)]
+
+
+def findings_field(report: dict[str, Any]) -> str | None:
+    return next((key for key in ("filtered_findings", "findings", "issues") if report.get(key) is not None), None)
+
+
+def finding_rule_id(finding: dict[str, Any]) -> Any:
+    return finding.get("rule_id") or finding.get("ruleId") or finding.get("rule") or finding.get("id") or ""
 
 
 def _normalize_finding(finding: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(finding)
-    if not normalized.get("rule_id"):
-        normalized["rule_id"] = finding.get("ruleId") or finding.get("rule") or finding.get("id") or ""
+    normalized["rule_id"] = finding_rule_id(finding)
     if not normalized.get("message"):
         normalized["message"] = (
             finding.get("description")

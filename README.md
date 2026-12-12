@@ -8,7 +8,7 @@
 
 Scan AI agent skills with [NVIDIA SkillSpector](https://github.com/NVIDIA/SkillSpector) from GitHub Actions.
 
-This action is for skill authors and skill registry maintainers who want a simple CI check for `SKILL.md` repositories. It runs static analysis by default, uploads reports, and only fails CI when you ask it to.
+This action is for skill authors and skill registry maintainers who want a simple CI check for `SKILL.md` repositories. It runs static analysis by default and uploads reports. You can configure a threshold to fail CI on findings.
 
 The runtime image currently bundles SkillSpector **v2.13.9**, pinned to its full upstream commit [`9af01233e8f77a83c230829787e243e56d5c24e7`](https://github.com/NVIDIA/SkillSpector/commit/9af01233e8f77a83c230829787e243e56d5c24e7) for reproducible builds. Compare the bundled and upstream-latest badges to see whether an update is available. Updates are tested before the pinned version is moved.
 
@@ -43,6 +43,8 @@ By default the action reports findings without failing CI:
 ```yaml
 fail-on: none
 ```
+
+Scan execution errors and invalid scanner reports fail the scan under any finding policy.
 
 Fail CI only for the severities you care about:
 
