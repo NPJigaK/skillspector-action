@@ -86,4 +86,20 @@ def _finding_path(finding: dict[str, Any]) -> str:
 
 
 def _normalize_path(path: str) -> str:
-    return path.replace("\\", "/").lstrip("./")
+    """Normalize a path so a baseline entry and a finding can be compared.
+
+    Only a literal ``./`` prefix is removed, and it is removed repeatedly so
+    that ``././skills/SKILL.md`` equals ``skills/SKILL.md``. Leading dots that
+    are part of a name are kept: ``.agents/SKILL.md`` and ``agents/SKILL.md``
+    are different paths, and a baseline entry for one must not suppress the
+    other (issue #35).
+
+    Backslashes become slashes, because a Windows finding may carry them.
+    An absolute path keeps its leading slash and a parent reference keeps its
+    ``..``, so ``/repo/a`` never matches ``repo/a`` and ``../a`` never matches
+    ``a``.
+    """
+    normalized = path.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized
