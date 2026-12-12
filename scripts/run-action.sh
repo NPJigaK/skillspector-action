@@ -11,6 +11,19 @@ if [[ -z "$image" ]]; then
 fi
 
 workspace="${GITHUB_WORKSPACE:-$PWD}"
+scan_path="${INPUT_PATH:-.}"
+if [[ "$scan_path" != /* ]]; then
+  scan_path="${workspace}/${scan_path}"
+fi
+# Check before creating the output mount, which may be the path the caller supplied.
+if [[ ! -e "$scan_path" ]]; then
+  printf 'Cannot access scan path %q. Check that it exists and is reachable.\n' "$scan_path" >&2
+  exit 2
+fi
+if [[ ! -d "$scan_path" && ( ! -f "$scan_path" || "${scan_path##*/}" != "SKILL.md" ) ]]; then
+  printf 'The scan path %q must be a directory or a SKILL.md file.\n' "$scan_path" >&2
+  exit 2
+fi
 output_dir="${workspace}/${INPUT_OUTPUT_DIR:-skillspector-results}"
 mkdir -p "$output_dir"
 

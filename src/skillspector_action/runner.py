@@ -31,6 +31,7 @@ class ScanResult:
 
 
 def run_action(config: Config, scanner: Scanner | None = None) -> int:
+    config.validate_scan_path()
     scanner = scanner or run_skillspector
     config.output_dir.mkdir(parents=True, exist_ok=True)
     targets = _discover_targets(config)
@@ -104,15 +105,18 @@ def should_fail(summary: dict[str, Any], fail_on: str, min_score: int | None) ->
 
 
 def _discover_targets(config: Config) -> list[Path]:
-    if not config.changed_only:
-        return discover_skill_targets(config.path, excludes=config.excludes)
-
-    changed_files = _changed_files_for_event(config)
+    changed_files = _changed_files_for_event(config) if config.changed_only else None
     if changed_files is None:
-        return discover_skill_targets(config.path, excludes=config.excludes)
+        targets = discover_skill_targets(config.path, excludes=config.excludes)
+        if not targets:
+            print(f"No skills matched the scan path {str(config.path)!r} and exclusions.")
+        return targets
 
     scan_relative_files = _files_relative_to_scan_root(config, changed_files)
-    return targets_for_changed_files(config.path, scan_relative_files, excludes=config.excludes)
+    targets = targets_for_changed_files(config.path, scan_relative_files, excludes=config.excludes)
+    if not targets:
+        print(f"No changed skills matched the scan path {str(config.path)!r} and exclusions.")
+    return targets
 
 
 def _changed_files_for_event(config: Config) -> list[str] | None:
