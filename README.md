@@ -44,6 +44,8 @@ By default the action reports findings without failing CI:
 fail-on: none
 ```
 
+Scan execution errors and invalid scanner reports fail the scan under any finding policy.
+
 Fail CI only for the severities you care about:
 
 ```yaml

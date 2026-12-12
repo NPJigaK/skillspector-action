@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from skillspector_action.__main__ import main
 from skillspector_action.baseline import message_hash
 from skillspector_action.config import Config
 from skillspector_action.runner import (
@@ -145,6 +146,187 @@ def _scan_output_paths(command: list[str]) -> tuple[Path, Path]:
     sarif_arg = command[command.index("--report") + 1]
     assert sarif_arg.startswith("sarif=")
     return json_path, Path(sarif_arg.removeprefix("sarif="))
+
+
+def _clean_scan() -> ScanResult:
+    return ScanResult(
+        json_report={
+            "issues": [],
+            "risk_assessment": {"score": 0, "severity": "LOW", "max_issue_severity": "NONE"},
+            "execution_successful": True,
+        },
+        sarif_report={
+            "version": "2.1.0",
+            "runs": [
+                {
+                    "tool": {"driver": {"name": "skillspector"}},
+                    "results": [],
+                    "invocations": [{"executionSuccessful": True}],
+                }
+            ],
+        },
+    )
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_run_action_counts_successful_scan_with_no_findings(tmp_path: Path, partial: bool) -> None:
+    target = tmp_path / "SKILL.md"
+    target.write_text("# Skill\n", encoding="utf-8")
+    output_dir = tmp_path / "results"
+    scan = _clean_scan()
+    if partial:
+        scan.json_report["analysis_completeness"] = {
+            "is_complete": False,
+            "status": "partial",
+            "execution_successful": True,
+        }
+
+    assert run_action(Config(path=target, output_dir=output_dir, fail_on="high"), scanner=lambda *_: scan) == 0
+
+    results = json.loads((output_dir / "results.json").read_text(encoding="utf-8"))
+    assert results["scanned_count"] == 1
+    assert results["findings_count"] == results["risk_score"] == 0
+    assert results["risk_severity"] == "none"
+    assert "Scanned skills: 1" in (output_dir / "summary.md").read_text(encoding="utf-8")
+
+
+def test_legacy_findings_and_string_score_still_drive_policy(tmp_path: Path) -> None:
+    target = tmp_path / "SKILL.md"
+    target.write_text("# Skill\n", encoding="utf-8")
+    scan = ScanResult(
+        json_report={
+            "filtered_findings": None,
+            "findings": [{"ruleId": "SS001", "severity": " HIGH "}],
+            "score": "80",
+        },
+        sarif_report=_fake_sarif(),
+    )
+    output_dir = tmp_path / "results"
+
+    assert run_action(Config(path=target, output_dir=output_dir, fail_on="high"), scanner=lambda *_: scan) == 1
+
+    results = json.loads((output_dir / "results.json").read_text(encoding="utf-8"))
+    assert results["scanned_count"] == results["findings_count"] == 1
+    assert results["risk_score"] == 80
+    assert results["risk_severity"] == "high"
+    assert results["findings"][0]["rule_id"] == "SS001"
+    assert results["reports"][0]["filtered_findings"] is None
+
+
+@pytest.mark.parametrize(
+    ("json_report", "sarif_report", "fail_on", "diagnostic"),
+    [
+        ({"unexpected_format": []}, {"version": "2.1.0", "runs": []}, "high", "filtered_findings, findings or issues"),
+        ({"issues": []}, None, "none", "missing risk score"),
+        ({"score": 0, "issues": {}}, None, "none", "issues: expected a findings array"),
+        ({"score": 0, "issues": [{"id": " ", "severity": "high"}]}, None, "none", "issues[0].rule_id"),
+        ({"score": 0, "issues": [{"id": "R", "severity": "urgent"}]}, None, "none", "issues[0].severity"),
+        ({"score": 0, "issues": [{"id": "R", "severity": "none"}]}, None, "none", "issues[0].severity"),
+        ({"score": 0, "issues": [{"id": "R", "severity": "high", "score": False}]}, None, "none", "issues[0].score"),
+        ({"score": 0, "severity": "unknown", "issues": []}, None, "none", "severity: expected a recognized"),
+        ({"risk_assessment": {"score": True}, "issues": []}, None, "none", "risk_assessment.score"),
+        ({"risk_assessment": {"score": 1.25}, "issues": []}, None, "none", "risk_assessment.score"),
+        ({"risk_score": float("inf"), "issues": []}, None, "none", "risk_score: expected an integer"),
+        ({"risk_score": "4_2", "issues": []}, None, "none", "risk_score: expected an integer"),
+        ({"score": 101, "issues": []}, None, "none", "score: expected an integer"),
+        ({"score": -1, "issues": []}, None, "none", "score: expected an integer"),
+        ({"score": None, "issues": []}, None, "none", "score: expected an integer"),
+        (
+            {"score": 0, "issues": [], "metadata": {"confidence": float("nan")}},
+            None,
+            "none",
+            "root: expected valid UTF-8 JSON",
+        ),
+        (
+            {"score": 12, "issues": [{"id": "R", "severity": "high", "message": "\ud800"}]},
+            None,
+            "none",
+            "root: expected valid UTF-8 JSON",
+        ),
+        (
+            {"score": 0, "issues": [], "execution_successful": "false"},
+            None,
+            "none",
+            "execution_successful: expected a boolean",
+        ),
+        ({"analysis_completeness": {"status": "failed"}}, None, "none", "analysis_completeness.status"),
+        (
+            {"analysis_completeness": [{"execution_successful": False}]},
+            None,
+            "none",
+            "analysis_completeness: expected an object",
+        ),
+        (None, {"version": "2.1.0", "runs": []}, "none", "runs: expected a nonempty array"),
+        (None, {"version": "2.1.0", "runs": [{}]}, "none", "runs[0].tool.driver.name"),
+    ],
+)
+def test_run_action_rejects_unusable_reports_without_publishing_a_summary(
+    tmp_path: Path, monkeypatch, capsys, json_report, sarif_report, fail_on, diagnostic
+) -> None:
+    output_dir = tmp_path / "results"
+    github_output = tmp_path / "github_output.txt"
+    github_summary = tmp_path / "github_summary.md"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(github_output))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(github_summary))
+    for skill in ("alpha", "beta"):
+        (tmp_path / skill).mkdir()
+        (tmp_path / skill / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
+    clean = _clean_scan()
+    invalid = ScanResult(
+        json_report=clean.json_report if json_report is None else json_report,
+        sarif_report=clean.sarif_report if sarif_report is None else sarif_report,
+    )
+
+    def scanner(target: Path, work_dir: Path, use_llm: bool) -> ScanResult:
+        return clean if target.name == "alpha" else invalid
+
+    assert run_action(Config(path=tmp_path, output_dir=output_dir, fail_on=fail_on), scanner=scanner) == 2
+    error = capsys.readouterr().err
+    assert repr(str(tmp_path / "beta")) in error
+    assert diagnostic in error
+    assert not list(output_dir.iterdir())
+    assert not github_output.exists()
+    assert not github_summary.exists()
+
+
+@pytest.mark.parametrize(
+    ("returncode", "failed_report", "diagnostic"),
+    [
+        (1, "JSON", "execution_successful: scan execution was unsuccessful"),
+        (0, "SARIF", "invocations[0].executionSuccessful: scan execution was unsuccessful"),
+        (0, "SARIF status", "invocations[0].properties.analysisCompleteness.status: scan execution was unsuccessful"),
+        (7, None, "exit code 7"),
+    ],
+)
+def test_cli_reports_scanner_failure_even_when_findings_are_allowed(
+    tmp_path: Path, monkeypatch, capsys, returncode: int, failed_report: str | None, diagnostic: str
+) -> None:
+    (tmp_path / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("INPUT_PATH", "SKILL.md")
+    monkeypatch.setenv("INPUT_OUTPUT_DIR", "results")
+    monkeypatch.setenv("INPUT_FAIL_ON", "none")
+    scan = _clean_scan()
+    if failed_report == "JSON":
+        scan.json_report["execution_successful"] = False
+    if failed_report == "SARIF":
+        scan.sarif_report["runs"][0]["invocations"][0]["executionSuccessful"] = False
+    if failed_report == "SARIF status":
+        scan.sarif_report["runs"][0]["invocations"][0]["properties"] = {"analysisCompleteness": {"status": "failed"}}
+
+    def fake_run(command: list[str], check: bool) -> subprocess.CompletedProcess:
+        json_path, sarif_path = _scan_output_paths(command)
+        json_path.write_text(json.dumps(scan.json_report), encoding="utf-8")
+        sarif_path.write_text(json.dumps(scan.sarif_report), encoding="utf-8")
+        return subprocess.CompletedProcess(command, returncode)
+
+    monkeypatch.setattr("skillspector_action.runner.subprocess.run", fake_run)
+
+    assert main() == 2
+    error = capsys.readouterr().err
+    assert "SKILL.md" in error
+    assert diagnostic in error
+    assert not (tmp_path / "results" / "summary.md").exists()
 
 
 @pytest.mark.parametrize(("use_llm", "returncode"), [(False, 0), (False, 1), (True, 1)])
