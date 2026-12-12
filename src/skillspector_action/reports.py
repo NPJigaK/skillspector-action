@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from typing import Any, Iterable
+
+from .report_paths import ReportPaths
 
 SEVERITY_RANK = {
     "none": 0,
@@ -33,16 +36,14 @@ def normalize_severity(severity: Any) -> str:
 def merge_json_reports(
     reports: list[dict[str, Any]],
     suppressed_findings: list[dict[str, Any]] | None = None,
+    *,
+    findings: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     suppressed = suppressed_findings or []
-    findings = []
-    scores = []
-    severities = []
-
-    for report in reports:
-        scores.append(_risk_score(report))
-        severities.append(_risk_severity(report))
-        findings.extend(extract_findings(report))
+    if findings is None:
+        findings = [finding for report in reports for finding in extract_findings(report)]
+    scores = [_risk_score(report) for report in reports]
+    severities = [_risk_severity(report) for report in reports]
 
     finding_severities = [finding.get("severity", "none") for finding in findings]
     severity = highest_severity([*severities, *finding_severities])
@@ -60,12 +61,15 @@ def merge_json_reports(
     }
 
 
-def merge_sarif_reports(reports: list[dict[str, Any]]) -> dict[str, Any]:
+def merge_sarif_reports(
+    reports: list[dict[str, Any]], *, paths: list[ReportPaths] | None = None
+) -> dict[str, Any]:
     rules_by_id: dict[str, dict[str, Any]] = {}
     results: list[dict[str, Any]] = []
     driver = {"name": "SkillSpector", "rules": []}
 
-    for report in reports:
+    report_paths = paths if paths is not None else [None] * len(reports)
+    for report, path_resolver in zip(reports, report_paths, strict=True):
         for run in report.get("runs", []):
             run_driver = run.get("tool", {}).get("driver", {})
             if run_driver.get("name") and driver["name"] == "SkillSpector":
@@ -74,7 +78,11 @@ def merge_sarif_reports(reports: list[dict[str, Any]]) -> dict[str, Any]:
                 rule_id = str(rule.get("id") or rule.get("ruleId") or "")
                 if rule_id and rule_id not in rules_by_id:
                     rules_by_id[rule_id] = deepcopy(rule)
-            results.extend(deepcopy(run.get("results", [])))
+            scan_results = deepcopy(run.get("results", []))
+            if path_resolver is not None:
+                for result in scan_results:
+                    path_resolver.rebase_result_locations(result)
+            results.extend(scan_results)
 
     driver["rules"] = [rules_by_id[rule_id] for rule_id in sorted(rules_by_id)]
     return {
@@ -107,10 +115,21 @@ def render_markdown_summary(summary: dict[str, Any]) -> str:
             rule_id = finding.get("rule_id") or finding.get("ruleId") or "unknown"
             severity = normalize_severity(finding.get("severity"))
             message = finding.get("message") or finding.get("description") or ""
-            path = finding.get("path") or ""
+            path = _markdown_path(str(finding.get("path") or ""))
             lines.append(f"- **{severity}** `{rule_id}` {path} - {message}")
         lines.append("")
     return "\n".join(lines)
+
+
+def _markdown_path(path: str) -> str:
+    if not path:
+        return ""
+    text = path.replace("\r", "\\r").replace("\n", "\\n")
+    backticks = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    delimiter = "`" * (backticks + 1)
+    if text.startswith((" ", "`")) or text.endswith((" ", "`")):
+        text = f" {text} "
+    return f"{delimiter}{text}{delimiter}"
 
 
 def _risk_score(report: dict[str, Any]) -> int:
