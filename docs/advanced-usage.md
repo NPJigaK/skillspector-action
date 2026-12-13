@@ -38,8 +38,9 @@ skills in `skills/alpha` and `skills/beta` report distinct `SKILL.md` locations.
 The individual scanner reports under `reports` in JSON retain their original
 file locations and evidence.
 
-Both modes scan the same thing: the skill directory that holds a `SKILL.md`. A `path` that names a `SKILL.md` selects
-the directory it sits in, so a full scan and a changed-only scan of that skill score the same tree.
+Both modes scan the same target. A `path` that names a `SKILL.md` selects that file, as a full scan always did, and
+changed-only scans it when the pull request touches the manifest or a file in the directory beside it. Before this,
+changed-only passed the directory instead, so the same skill scored two different ways.
 
 ## Exclude patterns
 

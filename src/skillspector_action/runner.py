@@ -193,8 +193,11 @@ def _changed_only_fallback(reason: str) -> None:
 def _files_relative_to_scan_root(config: Config, changed_files: list[str]) -> list[str]:
     workspace = (config.workspace or Path.cwd()).resolve()
     scan_root = config.path.resolve()
+    # A direct manifest is scanned as that file, so its changes are relative to
+    # the directory that holds it, not to the file itself.
+    base = scan_root.parent if scan_root.is_file() else scan_root
     try:
-        scan_root_rel = scan_root.relative_to(workspace)
+        scan_root_rel = base.relative_to(workspace)
     except ValueError:
         return changed_files
 

@@ -10,10 +10,7 @@ def discover_skill_targets(root: Path | str, excludes: Iterable[str] = ()) -> li
     patterns = tuple(pattern for pattern in excludes if pattern)
 
     if scan_root.is_file():
-        # A manifest given directly selects its owning skill directory, the same target a directory scan and
-        # changed-file discovery produce. Passing the file itself scanned a different tree and scored differently.
-        target = scan_root.parent if scan_root.name == "SKILL.md" else scan_root
-        return [] if _is_excluded(target, scan_root.parent, patterns) else [target]
+        return [] if _is_excluded(scan_root, scan_root.parent, patterns) else [scan_root]
 
     targets = []
     for skill_file in scan_root.rglob("SKILL.md"):
@@ -37,11 +34,24 @@ def targets_for_changed_files(
 
     for changed_file in changed_files:
         relative = Path(changed_file)
-        if relative.anchor or ".." in relative.parts or (file_input and relative.parts):
+        if relative.anchor or ".." in relative.parts:
+            continue
+        if file_input:
+            # A manifest given directly is the target, in this mode too, and the
+            # runner sends paths relative to the directory that holds it. It is
+            # scanned when the change is the manifest or a file beside it.
+            candidate = (owner_root / relative).resolve()
+            if not candidate.is_relative_to(owner_root):
+                continue
+            if _is_excluded(scan_root, owner_root, patterns) or _is_excluded(
+                candidate, owner_root, patterns
+            ):
+                continue
+            targets.add(scan_root)
             continue
         candidate = scan_root / relative
         # A Git change belongs to the directory containing its tracked entry.
-        directory = candidate.parent if file_input or relative.parts else scan_root
+        directory = candidate.parent if relative.parts else scan_root
         target = _owning_skill_target(owner_root, directory)
         if target is None:
             continue

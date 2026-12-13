@@ -15,22 +15,39 @@ def test_discovers_skill_directories(tmp_path: Path) -> None:
     ]
 
 
-def test_single_skill_file_selects_its_skill_directory(tmp_path: Path) -> None:
+def test_single_skill_file_is_a_target(tmp_path: Path) -> None:
     skill_file = tmp_path / "SKILL.md"
     skill_file.write_text("# Root\n", encoding="utf-8")
 
-    assert discover_skill_targets(skill_file) == [tmp_path]
+    assert discover_skill_targets(skill_file) == [skill_file]
 
 
-def test_a_manifest_path_and_a_directory_path_agree(tmp_path: Path) -> None:
+def test_a_direct_manifest_is_the_target_when_the_manifest_changes(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "skills" / "alpha"
+    skill_dir.mkdir(parents=True)
+    manifest = skill_dir / "SKILL.md"
+    manifest.write_text("# Alpha\n", encoding="utf-8")
+
+    assert discover_skill_targets(manifest) == [manifest]
+    assert targets_for_changed_files(manifest, ["SKILL.md"]) == [manifest]
+
+
+def test_a_direct_manifest_is_the_target_when_a_supporting_file_changes(tmp_path: Path) -> None:
     skill_dir = tmp_path / "skills" / "alpha"
     skill_dir.mkdir(parents=True)
     manifest = skill_dir / "SKILL.md"
     manifest.write_text("# Alpha\n", encoding="utf-8")
     (skill_dir / "notes.md").write_text("notes\n", encoding="utf-8")
 
-    assert discover_skill_targets(manifest) == discover_skill_targets(skill_dir) == [skill_dir]
-    assert targets_for_changed_files(tmp_path, ["skills/alpha/SKILL.md"]) == [skill_dir]
+    assert targets_for_changed_files(manifest, ["notes.md"]) == [manifest]
+
+
+def test_a_direct_manifest_ignores_a_change_outside_its_directory(tmp_path: Path) -> None:
+    manifest = tmp_path / "skills" / "alpha" / "SKILL.md"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("# Alpha\n", encoding="utf-8")
+
+    assert targets_for_changed_files(manifest, ["../beta/notes.md"]) == []
 
 
 def test_changed_files_map_to_owning_skill_directory(tmp_path: Path) -> None:

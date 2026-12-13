@@ -230,11 +230,14 @@ def test_removed_skill_replaced_by_directory_link_is_not_scanned(repo: Path) -> 
     assert _run_changed_scan(repo, repo, base) == []
 
 
-def test_changed_manifest_is_selected_with_an_explicit_file_input(repo: Path) -> None:
+def test_changed_manifest_is_selected_as_the_manifest_with_an_explicit_file_input(
+    repo: Path,
+) -> None:
     alpha = _skill(repo, "skills/alpha")
     manifest = alpha / "SKILL.md"
     base = _commit(repo)
     manifest.write_text("# Updated skill\n", encoding="utf-8")
     _commit(repo)
 
-    assert _run_changed_scan(repo, manifest, base) == [alpha]
+    # A manifest given directly is the target in this mode too, as in a full scan.
+    assert _run_changed_scan(repo, manifest, base) == [manifest]
