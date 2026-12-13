@@ -26,7 +26,9 @@ def targets_for_changed_files(
     changed_files: Iterable[str],
     excludes: Iterable[str] = (),
 ) -> list[Path]:
-    scan_root = Path(root).resolve()
+    configured = Path(root)
+    manifest = configured if configured.is_absolute() else configured.absolute()
+    scan_root = configured.resolve()
     file_input = scan_root.is_file()
     owner_root = scan_root.parent if file_input else scan_root
     patterns = tuple(pattern for pattern in excludes if pattern)
@@ -39,11 +41,11 @@ def targets_for_changed_files(
         if file_input:
             # A manifest given directly is the target, in this mode too, and the
             # runner sends paths relative to the directory that holds it. It is
-            # scanned when the change is the manifest or a file beside it.
-            candidate = (owner_root / relative).resolve()
-            if not candidate.is_relative_to(owner_root):
-                continue
-            if _is_excluded(scan_root, owner_root, patterns) or _is_excluded(
+            # scanned when the change is the manifest or a file beside it. The
+            # tracked paths decide ownership and exclusions: resolving a changed
+            # entry follows a symlink loop and hides the name `exclude` names.
+            candidate = owner_root / relative
+            if _is_excluded(manifest, manifest.parent, patterns) or _is_excluded(
                 candidate, owner_root, patterns
             ):
                 continue

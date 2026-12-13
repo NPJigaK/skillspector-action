@@ -582,3 +582,76 @@ def test_sarif_baseline_identity_uses_v2_canonical_message() -> None:
         "rule_id": "LP3",
         "message": "Without declared permissions the skill's intent is opaque and cannot be validated.",
     }
+
+
+def test_changed_only_reports_match_a_full_scan(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    skill_dir = workspace / "skills" / "alpha"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("# Alpha\n", encoding="utf-8")
+    (skill_dir / "notes.md").write_text("notes\n", encoding="utf-8")
+
+    def scanner(target: Path, work_dir: Path, use_llm: bool) -> ScanResult:
+        return ScanResult(json_report=_v2_report(), sarif_report=_v2_sarif())
+
+    def run(changed: list[str] | None, name: str) -> tuple[int, dict]:
+        changed_paths = None
+        if changed is not None:
+            changed_paths = tmp_path / f"changed-{name}"
+            changed_paths.write_bytes(b"".join(path.encode() + b"\0" for path in changed))
+        output_dir = tmp_path / f"out-{name}"
+        code = run_action(
+            Config(
+                path=skill_dir / "SKILL.md",
+                output_dir=output_dir,
+                fail_on="high",
+                workspace=workspace,
+                changed_only=changed is not None,
+                changed_paths_file=changed_paths,
+            ),
+            scanner=scanner,
+        )
+        return code, json.loads((output_dir / "results.json").read_text(encoding="utf-8"))
+
+    full_code, full = run(None, "full")
+    manifest_code, manifest = run(["skills/alpha/SKILL.md"], "manifest")
+    support_code, support = run(["skills/alpha/notes.md"], "support")
+
+    assert full["findings_count"] == 1
+    assert full["risk_score"] == 62
+    for code, summary in ((manifest_code, manifest), (support_code, support)):
+        assert code == full_code
+        assert summary["findings_count"] == full["findings_count"]
+        assert summary["risk_score"] == full["risk_score"]
+
+
+def test_changed_only_ignores_repository_changes_when_the_manifest_is_outside_the_workspace(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "README.md").write_text("# Repo\n", encoding="utf-8")
+    manifest = tmp_path / "runner temp" / "SKILL.md"
+    manifest.parent.mkdir()
+    manifest.write_text("# Skill\n", encoding="utf-8")
+    changed_paths = tmp_path / "changed"
+    changed_paths.write_bytes(b"README.md\0")
+    scans: list[Path] = []
+
+    def scanner(target: Path, work_dir: Path, use_llm: bool) -> ScanResult:
+        scans.append(target)
+        return ScanResult(json_report=_v2_report(), sarif_report=_v2_sarif())
+
+    code = run_action(
+        Config(
+            path=manifest,
+            output_dir=tmp_path / "out",
+            workspace=workspace,
+            changed_only=True,
+            changed_paths_file=changed_paths,
+        ),
+        scanner=scanner,
+    )
+
+    assert code == 0
+    assert scans == []

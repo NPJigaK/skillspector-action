@@ -199,7 +199,9 @@ def _files_relative_to_scan_root(config: Config, changed_files: list[str]) -> li
     try:
         scan_root_rel = base.relative_to(workspace)
     except ValueError:
-        return changed_files
+        # The scan target lives outside the workspace, as a manifest generated
+        # under RUNNER_TEMP does, so no repository path is one of its files.
+        return []
 
     result = []
     for changed_file in changed_files:
