@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import os
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
+
+
+class ScanPathError(ValueError):
+    """The configured scan path cannot be used."""
 
 
 @dataclass(frozen=True)
@@ -19,6 +24,7 @@ class Config:
     workspace: Path | None = None
     event_name: str = ""
     event_path: Path | None = None
+    changed_paths_file: Path | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, workspace: Path | None = None) -> "Config":
@@ -31,6 +37,7 @@ class Config:
         min_score = _optional_int(source.get("INPUT_MIN_SCORE", ""))
         baseline_value = source.get("INPUT_BASELINE", "").strip()
         event_path_value = source.get("GITHUB_EVENT_PATH", "").strip()
+        changed_paths_value = source.get("SKILLSPECTOR_CHANGED_PATHS_FILE", "")
 
         return cls(
             path=_resolve_under_workspace(source.get("INPUT_PATH", "."), workspace_path),
@@ -44,7 +51,30 @@ class Config:
             workspace=workspace_path,
             event_name=source.get("GITHUB_EVENT_NAME", ""),
             event_path=Path(event_path_value) if event_path_value else None,
+            changed_paths_file=Path(changed_paths_value) if changed_paths_value else None,
         )
+
+    def validate_scan_path(self) -> None:
+        path = self.path
+        label = f"scan path {str(path)!r}"
+        try:
+            mode = path.stat().st_mode
+            if stat.S_ISDIR(mode):
+                # Searching and listing a directory require different permissions on POSIX.
+                os.stat(os.path.join(path, "."))
+                with os.scandir(path) as entries:
+                    next(entries, None)
+            elif stat.S_ISREG(mode) and path.name == "SKILL.md":
+                with path.open("rb") as manifest:
+                    manifest.read(1)
+            else:
+                raise ScanPathError(f"The {label} must be a directory or a SKILL.md file.")
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            raise ScanPathError(f"The {label} does not exist.") from exc
+        except PermissionError as exc:
+            raise ScanPathError(f"Cannot read {label}. Check its permissions.") from exc
+        except OSError as exc:
+            raise ScanPathError(f"Cannot read {label}. {exc.strerror or exc}") from exc
 
 
 def _resolve_under_workspace(value: str, workspace: Path) -> Path:

@@ -7,7 +7,7 @@ branding:
 
 inputs:
   path:
-    description: Repository path or SKILL.md file to scan.
+    description: Existing, readable directory or SKILL.md file to scan.
     required: false
     default: "."
   changed-only:
@@ -79,25 +79,32 @@ runs:
       env:
         INPUT_PATH: ${{ inputs.path }}
         INPUT_CHANGED_ONLY: ${{ inputs.changed-only }}
+        SKILLSPECTOR_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        SKILLSPECTOR_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_MIN_SCORE: ${{ inputs.min-score }}
         INPUT_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
         INPUT_EXCLUDE: ${{ inputs.exclude }}
         INPUT_BASELINE: ${{ inputs.baseline }}
         INPUT_LLM: ${{ inputs.llm }}
-        INPUT_OUTPUT_DIR: skillspector-results
         INPUT_IMAGE: ${{ inputs.image }}
         ACTION_REF: ${{ github.action_ref }}
         ACTION_REPOSITORY: ${{ github.action_repository }}
       run: bash "$GITHUB_ACTION_PATH/scripts/run-action.sh"
 
     - name: Upload SkillSpector reports
-      if: ${{ always() && inputs.artifact-name != '' }}
+      if: >-
+        ${{ always() && inputs.artifact-name != '' &&
+        steps.scan.outputs.json != '' && steps.scan.outputs.sarif != '' &&
+        steps.scan.outputs.markdown != '' }}
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.artifact-name }}
-        path: skillspector-results
-        if-no-files-found: warn
+        path: |
+          ${{ steps.scan.outputs.json }}
+          ${{ steps.scan.outputs.sarif }}
+          ${{ steps.scan.outputs.markdown }}
+        if-no-files-found: error
 
     - name: Upload SkillSpector SARIF
       if: ${{ always() && inputs.upload-sarif == 'true' && steps.scan.outputs.sarif != '' }}

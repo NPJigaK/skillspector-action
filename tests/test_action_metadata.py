@@ -48,11 +48,34 @@ def test_action_metadata_uploads_artifacts_and_sarif() -> None:
     assert "scripts/run-action.sh" in action_text
 
 
+def test_artifact_upload_uses_only_the_three_scan_report_outputs() -> None:
+    action = yaml.safe_load(Path("action.yml").read_text(encoding="utf-8"))
+    upload = next(step for step in action["runs"]["steps"] if step.get("uses", "").startswith("actions/upload-artifact@"))
+
+    assert upload["if"] == (
+        "${{ always() && inputs.artifact-name != '' && "
+        "steps.scan.outputs.json != '' && steps.scan.outputs.sarif != '' && steps.scan.outputs.markdown != '' }}"
+    )
+    assert upload["with"]["path"].splitlines() == [
+        "${{ steps.scan.outputs.json }}",
+        "${{ steps.scan.outputs.sarif }}",
+        "${{ steps.scan.outputs.markdown }}",
+    ]
+    assert upload["with"]["if-no-files-found"] == "error"
+
+
 def test_run_action_script_resolves_sha_pinned_image() -> None:
     script = Path("scripts/run-action.sh").read_text(encoding="utf-8")
 
     assert "sha-${ACTION_REF}" in script
     assert '${workspace}:${workspace}:ro' in script
+    assert '-e "GITHUB_WORKSPACE=${workspace}"' in script
     assert "INPUT_LLM" in script
     assert "OPENAI_API_KEY" in script
     assert "NVIDIA_API_KEY" in script
+
+
+def test_container_entrypoint_uses_isolated_python() -> None:
+    entrypoint = Path("scripts/entrypoint.sh").read_text(encoding="utf-8")
+
+    assert "exec python -I -B -u -m skillspector_action" in entrypoint.splitlines()
