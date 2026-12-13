@@ -15,6 +15,9 @@ Use `changed-only: true` on pull requests to scan only skill directories touched
 
 If the pull request diff cannot be resolved, the action falls back to full skill discovery instead of skipping scans.
 
+Both modes scan the same thing: the skill directory that holds a `SKILL.md`. A `path` that names a `SKILL.md` selects
+the directory it sits in, so a full scan and a changed-only scan of that skill score the same tree.
+
 ## Exclude patterns
 
 Use `exclude` to skip generated or vendored skill directories.

@@ -15,11 +15,22 @@ def test_discovers_skill_directories(tmp_path: Path) -> None:
     ]
 
 
-def test_single_skill_file_is_a_target(tmp_path: Path) -> None:
+def test_single_skill_file_selects_its_skill_directory(tmp_path: Path) -> None:
     skill_file = tmp_path / "SKILL.md"
     skill_file.write_text("# Root\n", encoding="utf-8")
 
-    assert discover_skill_targets(skill_file) == [skill_file]
+    assert discover_skill_targets(skill_file) == [tmp_path]
+
+
+def test_a_manifest_path_and_a_directory_path_agree(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "skills" / "alpha"
+    skill_dir.mkdir(parents=True)
+    manifest = skill_dir / "SKILL.md"
+    manifest.write_text("# Alpha\n", encoding="utf-8")
+    (skill_dir / "notes.md").write_text("notes\n", encoding="utf-8")
+
+    assert discover_skill_targets(manifest) == discover_skill_targets(skill_dir) == [skill_dir]
+    assert targets_for_changed_files(tmp_path, ["skills/alpha/SKILL.md"]) == [skill_dir]
 
 
 def test_changed_files_map_to_owning_skill_directory(tmp_path: Path) -> None:

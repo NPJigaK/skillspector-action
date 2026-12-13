@@ -10,7 +10,10 @@ def discover_skill_targets(root: Path | str, excludes: Iterable[str] = ()) -> li
     patterns = tuple(pattern for pattern in excludes if pattern)
 
     if scan_root.is_file():
-        return [] if _is_excluded(scan_root, scan_root.parent, patterns) else [scan_root]
+        # A manifest given directly selects its owning skill directory, the same target a directory scan and
+        # changed-file discovery produce. Passing the file itself scanned a different tree and scored differently.
+        target = scan_root.parent if scan_root.name == "SKILL.md" else scan_root
+        return [] if _is_excluded(target, scan_root.parent, patterns) else [target]
 
     targets = []
     for skill_file in scan_root.rglob("SKILL.md"):
