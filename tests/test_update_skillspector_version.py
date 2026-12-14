@@ -149,7 +149,7 @@ def test_update_files_updates_pin_and_action_version_idempotently(checkout: Path
     assert f"ARG SKILLSPECTOR_REF={'b' * 40}" in dockerfile
     assert "bundled%20SkillSpector-v2.13.0" in readme
     assert "releases/tag/v2.13.0" in readme
-    assert f"[`{'b' * 40}`]" in readme
+    assert f"[`{'b' * 40}`](https://github.com/NVIDIA/SkillSpector/commit/{'b' * 40}). Compare the badges." in readme
     assert 'PINNED_SKILLSPECTOR_VERSION = "2.13.0"' in workflow_tests
     assert f'PINNED_SKILLSPECTOR_REF = "{'b' * 40}"' in workflow_tests
     assert f'PINNED_SKILLSPECTOR_REF = "{'b' * 40}"\n\n\ndef test_placeholder' in workflow_tests

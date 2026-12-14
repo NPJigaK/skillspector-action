@@ -1,4 +1,7 @@
+import re
 from pathlib import Path
+
+import yaml
 
 
 def test_readme_documents_core_usage_and_security_notes() -> None:
@@ -19,8 +22,6 @@ def test_readme_documents_core_usage_and_security_notes() -> None:
     assert "pull_request_target" in readme
     assert "LLM" in readme
     assert "baseline" in readme
-    assert "jq-cli-skill #7" in readme
-    assert "unified-adversarial-review-skill #10" in readme
     assert "## Status badge" in readme
     assert "actions/workflows/skillspector.yml/badge.svg?branch=main" in readme
     assert "not a security certification" in readme
@@ -28,20 +29,44 @@ def test_readme_documents_core_usage_and_security_notes() -> None:
     assert "`@v1` reference is a moving major tag" in readme
     assert "After the maintenance PR is merged and CI passes on `main`" in readme
     assert "updates `@v1`, and verifies the published scanner version" in readme
-    assert "NPJigaK/skillspector-action@v1.1.0" in readme
+    assert re.search(r"NPJigaK/skillspector-action@v1\.\d+\.\d+", readme)
     assert "NPJigaK/skillspector-action@<full-commit-sha>" in readme
     assert "docs/advanced-usage.md" in readme
     assert "docs/maintainer.md" in readme
 
 
-def test_readme_documents_inputs_and_outputs() -> None:
+def test_quick_start_uses_read_only_permissions_and_default_inputs() -> None:
+    readme = Path("README.md").read_text(encoding="utf-8")
+    example = readme.split("## Quick start", 1)[1].split("```yaml\n", 1)[1].split("```", 1)[0]
+    workflow = yaml.load(example, Loader=yaml.BaseLoader)
+
+    assert set(workflow["on"]) == {"pull_request", "push"}
+    assert workflow["permissions"] == {"contents": "read"}
+    steps = workflow["jobs"]["scan"]["steps"]
+    assert steps[0]["uses"].startswith("actions/checkout@")
+    assert steps[1] == {"uses": "NPJigaK/skillspector-action@v1"}
+
+
+def test_readme_links_to_example_repositories_and_workflows() -> None:
     readme = Path("README.md").read_text(encoding="utf-8")
 
-    for input_name in ["path", "changed-only", "fail-on", "min-score", "upload-sarif", "exclude", "baseline", "llm"]:
-        assert f"`{input_name}`" in readme
+    for repo in ("jq-cli-skill", "minecraft-modeling-skill"):
+        url = f"https://github.com/NPJigaK/{repo}"
+        assert f"]({url})" in readme
+        assert f"]({url}/blob/main/.github/workflows/skillspector.yml)" in readme
 
-    for output_name in ["sarif", "json", "markdown", "risk-score", "risk-severity", "findings-count", "scanned-count"]:
-        assert f"`{output_name}`" in readme
+
+def test_readme_documents_inputs_and_outputs() -> None:
+    readme = Path("README.md").read_text(encoding="utf-8")
+    action = yaml.safe_load(Path("action.yml").read_text(encoding="utf-8"))
+
+    for section in ("inputs", "outputs"):
+        table = readme.split(f"## {section.title()}\n", 1)[1].split("\n## ", 1)[0]
+        documented = set(re.findall(r"^\| `([^`]+)` \|", table, re.MULTILINE))
+        expected = set(action[section])
+        if section == "inputs":
+            expected.remove("image")  # Development override documented in the maintainer guide.
+        assert documented == expected
 
 
 def test_readme_excludes_maintainer_and_internal_runtime_details() -> None:

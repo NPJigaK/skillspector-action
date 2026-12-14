@@ -1,4 +1,4 @@
-# skillspector-action
+# SkillSpector Action
 
 [![CI](https://img.shields.io/github/actions/workflow/status/NPJigaK/skillspector-action/ci.yml?branch=main&label=CI)](https://github.com/NPJigaK/skillspector-action/actions/workflows/ci.yml?query=branch%3Amain)
 [![Action release](https://img.shields.io/github/v/release/NPJigaK/skillspector-action?display_name=tag&sort=semver&label=action)](https://github.com/NPJigaK/skillspector-action/releases/latest)
@@ -6,13 +6,15 @@
 [![Upstream latest](https://img.shields.io/github/v/release/NVIDIA/SkillSpector?display_name=tag&sort=date&label=upstream%20latest)](https://github.com/NVIDIA/SkillSpector/releases/latest)
 [![License](https://img.shields.io/github/license/NPJigaK/skillspector-action)](LICENSE)
 
-Scan AI agent skills with [NVIDIA SkillSpector](https://github.com/NVIDIA/SkillSpector) from GitHub Actions.
+Scan AI agent skills for security risks in GitHub Actions with [NVIDIA SkillSpector](https://github.com/NVIDIA/SkillSpector).
 
-This action is for skill authors and skill registry maintainers who want a simple CI check for `SKILL.md` repositories. It runs static analysis by default and uploads reports. You can configure a threshold to fail CI on findings.
+The action finds directories containing `SKILL.md` and lists findings in the job summary. The default static scan needs no LLM API key. You can [set a severity or risk score threshold](#configure-the-scan) to fail CI.
 
-The runtime image currently bundles SkillSpector **v2.13.9**, pinned to its full upstream commit [`9af01233e8f77a83c230829787e243e56d5c24e7`](https://github.com/NVIDIA/SkillSpector/commit/9af01233e8f77a83c230829787e243e56d5c24e7) for reproducible builds. Compare the bundled and upstream-latest badges to see whether an update is available. Updates are tested before the pinned version is moved.
+[Quick start](#quick-start) · [Examples](#examples) · [Inputs](#inputs) · [Outputs](#outputs) · [Advanced usage](docs/advanced-usage.md)
 
 ## Quick start
+
+Save this workflow as `.github/workflows/skillspector.yml`. It scans all skills on every pull request and on pushes to `main`.
 
 ```yaml
 name: SkillSpector
@@ -24,7 +26,6 @@ on:
 
 permissions:
   contents: read
-  security-events: write # only needed when upload-sarif is true
 
 jobs:
   scan:
@@ -32,74 +33,48 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: NPJigaK/skillspector-action@v1
-        with:
-          path: .
-          changed-only: true
-          upload-sarif: true
 ```
 
-By default the action reports findings without failing CI:
+Open the workflow run in **Actions** to review the findings, risk score, and severity. Download the `skillspector-results` artifact for `results.json`, `results.sarif`, and `summary.md`.
 
-```yaml
-fail-on: none
-```
+By default, the action reports findings without failing CI (`fail-on: none` and no score threshold). Scan errors and invalid reports still fail the job.
 
-Scan execution errors and invalid scanner reports fail the scan under any finding policy.
+## Examples
 
-Fail CI only for the severities you care about:
+| Repository | What to look for |
+| --- | --- |
+| [jq-cli-skill](https://github.com/NPJigaK/jq-cli-skill) | The [scan workflow](https://github.com/NPJigaK/jq-cli-skill/blob/main/.github/workflows/skillspector.yml) enables `changed-only` on pull requests, schedules weekly full scans, and uploads SARIF to GitHub Code Scanning. |
+| [minecraft-modeling-skill](https://github.com/NPJigaK/minecraft-modeling-skill) | The [installation job](https://github.com/NPJigaK/minecraft-modeling-skill/blob/main/.github/workflows/skillspector.yml) builds and extracts the ZIP, then scans the files users install. A [Python script](https://github.com/NPJigaK/minecraft-modeling-skill/blob/main/scripts/check_scan.py) checks the JSON report against the project's installation criteria. |
+
+## Configure the scan
+
+### Scan changed skills and fail on critical risk
+
+To scan only affected skills on pull requests and all skills on pushes, replace the SkillSpector step in the quick start.
 
 ```yaml
 - uses: NPJigaK/skillspector-action@v1
   with:
-    path: .
-    changed-only: true
+    changed-only: ${{ github.event_name == 'pull_request' }}
     fail-on: critical
-    upload-sarif: true
 ```
 
-## Version and update policy
+If Git cannot resolve the [pull request diff](docs/advanced-usage.md#changed-only-scanning), the action scans all matching skills. If the diff contains no relevant changes, it scans zero skills.
 
-The recommended `@v1` reference is a moving major tag. After a compatible v1 release is reviewed, tested, and published, `@v1` moves to that release. Existing workflows using `NPJigaK/skillspector-action@v1` then automatically receive its SkillSpector engine updates and compatibility fixes without changing their workflow YAML.
+Use `fail-on: high` to include high and critical risk, or `min-score: 70` to fail at a risk score of 70 or higher. If you set both thresholds, meeting either one fails the step. Completed scans still upload reports when a threshold is met.
 
-That convenience also has an operational impact: a newer scanner can add detections or change finding severities and risk scores, so workflows with `fail-on` or `min-score` thresholds may produce different results after a v1 release. Review the [release notes](https://github.com/NPJigaK/skillspector-action/releases) when the Action release badge changes.
+### Publish to GitHub Code Scanning
 
-The upstream-latest badge updates when NVIDIA publishes a new GitHub Latest release. The maintenance workflow checks weekly and can also run on demand. It validates the scanner image and opens or refreshes an update pull request for maintainer review. After the maintenance PR is merged and CI passes on `main`, the release workflow publishes an Action patch, updates `@v1`, and verifies the published scanner version.
+The artifact already includes SARIF. To show alerts in [GitHub Code Scanning](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file), set `upload-sarif: true` under the action's `with` block and update the workflow permissions.
 
-Choose the reference that matches your update policy:
-
-- `NPJigaK/skillspector-action@v1` follows reviewed, compatible v1 releases automatically.
-- `NPJigaK/skillspector-action@v1.1.0` stays on that exact Action release until you edit the workflow.
-- `NPJigaK/skillspector-action@<full-commit-sha>` provides the strongest immutable pin for high-security or reproducible workflows.
-
-## Status badge
-
-After adding the workflow, you can show the latest SkillSpector scan status in your README:
-
-```md
-[![SkillSpector scan](https://github.com/OWNER/REPO/actions/workflows/skillspector.yml/badge.svg?branch=main)](https://github.com/OWNER/REPO/actions/workflows/skillspector.yml?query=branch%3Amain)
+```yaml
+permissions:
+  contents: read
+  security-events: write
+  # actions: read  # Uncomment for private repositories
 ```
 
-Replace `OWNER`, `REPO`, and `main` for your repository. If you save the workflow with a different filename, replace `skillspector.yml` too.
-
-This badge shows the workflow status for the configured scan. It is not a security certification.
-
-## What you get
-
-- Automatic `SKILL.md` discovery under `path`.
-- Static SkillSpector scanning by default, without LLM API keys.
-- Pull request mode with `changed-only: true`.
-- JSON, SARIF, Markdown summary, and artifact reports.
-- Optional GitHub Code Scanning upload.
-- Opt-in CI failure with `fail-on` or `min-score`.
-
-## Examples
-
-These pull requests show the released `@v1` action wired into real skill repositories:
-
-- [jq-cli-skill #7](https://github.com/NPJigaK/jq-cli-skill/pull/7)
-- [unified-adversarial-review-skill #10](https://github.com/NPJigaK/unified-adversarial-review-skill/pull/10)
-
-Use the Quick start workflow above for your own repository.
+For untrusted pull requests, use `pull_request` and avoid `pull_request_target`. Keep LLM API keys out of jobs that run untrusted code.
 
 ## Inputs
 
@@ -107,20 +82,19 @@ Use the Quick start workflow above for your own repository.
 | --- | --- | --- |
 | `path` | `.` | Directory or `SKILL.md` file to scan. Relative paths are resolved from the checkout. |
 | `changed-only` | `false` | On pull requests, scan only changed skill directories. |
-| `fail-on` | `none` | One of `none`, `high`, or `critical`. |
-| `min-score` | empty | Optional numeric risk score threshold that fails the action. |
+| `fail-on` | `none` | Set the minimum severity to `high` or `critical`. Use `none` to disable the severity check. |
+| `min-score` | empty | Fail when the highest risk score reaches or exceeds this integer. |
 | `upload-sarif` | `false` | Upload the SARIF report to GitHub Code Scanning. |
-| `exclude` | empty | Newline or comma separated glob patterns to exclude. |
-| `baseline` | empty | Optional baseline file for suppressing accepted findings. |
-| `llm` | `false` | Enable SkillSpector LLM analysis. Static mode is used by default. |
-| `artifact-name` | `skillspector-results` | Artifact name for generated reports. |
+| `exclude` | empty | [Glob patterns](docs/advanced-usage.md#exclude-patterns) to skip, separated by commas or newlines. |
+| `baseline` | empty | Path to a [JSON baseline](docs/advanced-usage.md#baseline) of reviewed findings to suppress. |
+| `llm` | `false` | Enable [LLM analysis](docs/advanced-usage.md#llm-scans) with provider credentials. |
+| `artifact-name` | `skillspector-results` | Name of the report artifact. Set to `''` to skip artifact upload. |
 
-Specify an existing, readable directory or `SKILL.md` file. An invalid path
-fails the action with a configuration error. A valid directory with no matching
-skills or a PR with no matching skill changes succeeds under the default policy
-and reports zero scans. The run log explains the empty selection.
+An invalid or unreadable `path` fails the action. A valid directory with no matching skills succeeds under the default policy. Check the run log if `scanned-count` is zero.
 
 ## Outputs
+
+Add `id: scan` to the SkillSpector step to use its outputs in later steps of the same job. For example, `${{ steps.scan.outputs.json }}` gives the absolute path to that scan's JSON report.
 
 | Output | Description |
 | --- | --- |
@@ -132,42 +106,32 @@ and reports zero scans. The run log explains the empty selection.
 | `findings-count` | Finding count after suppressions. |
 | `scanned-count` | Number of skill targets scanned. |
 
-Each Action invocation writes its reports to a fresh directory in the runner's
-temporary storage. Use the absolute `json`, `sarif`, and `markdown` output paths
-in later steps of the same job. The named artifact contains that invocation's
-`results.json`, `results.sarif`, and `summary.md`. Completed scans that fail
-the finding policy also upload their reports.
+Each scan writes reports to a separate temporary directory. If you run multiple scans in one workflow, give each a distinct `artifact-name`.
 
-## Permissions
+## Status badge
 
-For artifact and summary reports only:
+Add this badge to your README and replace `OWNER`, `REPO`, `main`, and `skillspector.yml` to match your workflow.
 
-```yaml
-permissions:
-  contents: read
+```md
+[![SkillSpector scan](https://github.com/OWNER/REPO/actions/workflows/skillspector.yml/badge.svg?branch=main)](https://github.com/OWNER/REPO/actions/workflows/skillspector.yml?query=branch%3Amain)
 ```
 
-For Code Scanning upload:
+The badge shows the workflow status under your configured policy. It is not a security certification.
 
-```yaml
-permissions:
-  contents: read
-  security-events: write
-```
+## Version and update policy
 
-## Security notes
+The `@v1` reference is a moving major tag. Scanner updates can change findings, severities, and risk scores. Review the [release notes](https://github.com/NPJigaK/skillspector-action/releases) if you enforce thresholds.
 
-Use `pull_request`, not `pull_request_target`, when scanning untrusted pull request code.
+- `NPJigaK/skillspector-action@v1` follows compatible v1 releases automatically.
+- `NPJigaK/skillspector-action@v1.2.2` selects a specific release.
+- `NPJigaK/skillspector-action@<full-commit-sha>` pins the action to a specific commit. Use the full SHA of a published Action release so the [matching scanner image](docs/advanced-usage.md#pinning) is available.
 
-`llm` defaults to `false`. Do not pass LLM API keys to workflows that run on untrusted fork pull requests.
+The runtime image currently bundles SkillSpector **v2.13.9**, pinned to its full upstream commit [`9af01233e8f77a83c230829787e243e56d5c24e7`](https://github.com/NVIDIA/SkillSpector/commit/9af01233e8f77a83c230829787e243e56d5c24e7).
 
-For high-security environments, pin third-party actions to full commit SHAs.
+The [maintenance workflow](.github/workflows/update-skillspector.yml) checks for upstream releases weekly and opens an update PR for review. After the maintenance PR is merged and CI passes on `main`, the release workflow publishes a patch, updates `@v1`, and verifies the published scanner version.
+
+See the [maintainer guide](docs/maintainer.md) for release and runtime details.
 
 ## License
 
-Apache License 2.0.
-
-## More documentation
-
-- [Advanced usage](docs/advanced-usage.md): baseline, exclude patterns, LLM scans, and pinning.
-- [Maintainer guide](docs/maintainer.md): releases, runtime image publishing, and implementation notes.
+[Apache License 2.0](LICENSE)
