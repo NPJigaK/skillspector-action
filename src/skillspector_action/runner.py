@@ -195,10 +195,10 @@ def _files_relative_to_scan_root(config: Config, changed_files: list[str]) -> li
     configured = config.path if config.path.is_absolute() else config.path.absolute()
     scan_root = config.path.resolve()
     # A direct manifest is scanned as that file, so its changes are relative to
-    # the directory that holds it, not to the file itself. The configured name
-    # is what the scanner is given when the manifest is a symlink, so its
-    # configured parent is what maps the changes (#105).
-    base = configured.parent if scan_root.is_file() else scan_root
+    # the directory that holds it, not to the file itself. That directory comes
+    # from the resolved manifest, because a configured name with `..` parts or a
+    # link in it must map the same Git paths a full scan would reach (#105).
+    base = scan_root.parent if scan_root.is_file() else scan_root
     try:
         scan_root_rel = base.relative_to(workspace)
     except ValueError:

@@ -626,6 +626,58 @@ def test_changed_only_reports_match_a_full_scan(tmp_path: Path) -> None:
         assert summary["risk_score"] == full["risk_score"]
 
 
+@pytest.mark.parametrize("manifest_kind", ["normalised", "linked-dir", "linked-file"])
+@pytest.mark.parametrize("changed", ["skills/alpha/SKILL.md", "skills/alpha/notes.md"])
+def test_changed_only_scan_matches_a_full_scan_through_a_normalised_or_linked_manifest(
+    tmp_path: Path, manifest_kind: str, changed: str
+) -> None:
+    workspace = tmp_path / "workspace"
+    skill_dir = workspace / "skills" / "alpha"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("# Alpha\n", encoding="utf-8")
+    (skill_dir / "notes.md").write_text("notes\n", encoding="utf-8")
+    if manifest_kind == "normalised":
+        manifest = workspace / "skills" / "alpha" / ".." / "alpha" / "SKILL.md"
+    elif manifest_kind == "linked-dir":
+        (workspace / "linked").symlink_to(skill_dir, target_is_directory=True)
+        manifest = workspace / "linked" / "SKILL.md"
+    else:
+        manifest = workspace / "linked" / "SKILL.md"
+        manifest.parent.mkdir()
+        manifest.symlink_to(skill_dir / "SKILL.md")
+
+    def scan(changed_only: bool, changed_paths: Path | None) -> tuple[int, list[Path]]:
+        targets: list[Path] = []
+
+        def scanner(target: Path, work_dir: Path, use_llm: bool) -> ScanResult:
+            targets.append(target)
+            return ScanResult(json_report=_v2_report(), sarif_report=_v2_sarif())
+
+        code = run_action(
+            Config(
+                path=manifest,
+                output_dir=tmp_path / f"out-{changed_only}-{Path(changed).name}",
+                fail_on="high",
+                workspace=workspace,
+                changed_only=changed_only,
+                changed_paths_file=changed_paths,
+            ),
+            scanner=scanner,
+        )
+        return code, targets
+
+    changed_paths = tmp_path / "changed"
+    changed_paths.write_bytes(changed.encode() + b"\0")
+    full_code, full_targets = scan(False, None)
+    changed_code, changed_targets = scan(True, changed_paths)
+
+    # The configured manifest is the target in both modes, so a linked manifest
+    # is rejected by the scanner in both modes instead of scanning nothing.
+    assert full_targets == [manifest]
+    assert changed_targets == full_targets
+    assert changed_code == full_code
+
+
 def test_changed_only_ignores_repository_changes_when_the_manifest_is_outside_the_workspace(
     tmp_path: Path,
 ) -> None:
