@@ -321,12 +321,12 @@ def update_files(repo_root: Path, pin: SkillSpectorPin) -> UpdateResult:
     pin_sentence = (
         f"The runtime image currently bundles SkillSpector **v{pin.version}**, "
         "pinned to its full upstream commit "
-        f"[`{pin.sha}`](https://github.com/{UPSTREAM_REPOSITORY}/commit/{pin.sha}) "
-        "for reproducible builds."
+        f"[`{pin.sha}`](https://github.com/{UPSTREAM_REPOSITORY}/commit/{pin.sha})."
     )
     readme_updated = _replace_once(
         readme_updated,
-        r"^The runtime image currently bundles SkillSpector \*\*v[^*]+\*\*, pinned to its full upstream commit(?: \[[^\r\n]+?\]\([^)]+\))? for reproducible builds\.",
+        r"^The runtime image currently bundles SkillSpector \*\*v[^*]+\*\*, pinned to its full upstream commit"
+        r"(?: \[[^\r\n]+?\]\([^)]+\))?(?: for reproducible builds)?\.",
         pin_sentence,
         "README bundled SkillSpector pin sentence",
     )
