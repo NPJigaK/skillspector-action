@@ -192,16 +192,26 @@ def _changed_only_fallback(reason: str) -> None:
 
 def _files_relative_to_scan_root(config: Config, changed_files: list[str]) -> list[str]:
     workspace = (config.workspace or Path.cwd()).resolve()
+    configured = config.path if config.path.is_absolute() else config.path.absolute()
     scan_root = config.path.resolve()
     # A direct manifest is scanned as that file, so its changes are relative to
-    # the directory that holds it, not to the file itself.
-    base = scan_root.parent if scan_root.is_file() else scan_root
+    # the directory that holds it, not to the file itself. The configured name
+    # is what the scanner is given when the manifest is a symlink, so its
+    # configured parent is what maps the changes (#105).
+    base = configured.parent if scan_root.is_file() else scan_root
     try:
         scan_root_rel = base.relative_to(workspace)
     except ValueError:
-        # The scan target lives outside the workspace, as a manifest generated
-        # under RUNNER_TEMP does, so no repository path is one of its files.
-        return []
+        # The scan target may hold the workspace instead, as a manifest above
+        # the checkout does. Then every repository path is one of its files,
+        # under the workspace's own name (#105).
+        try:
+            workspace_rel = workspace.relative_to(base)
+        except ValueError:
+            # Neither holds the other, as a manifest generated under
+            # RUNNER_TEMP does, so no repository path is one of its files.
+            return []
+        return [(workspace_rel / changed_file).as_posix() for changed_file in changed_files]
 
     result = []
     for changed_file in changed_files:

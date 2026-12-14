@@ -113,3 +113,13 @@ def test_a_direct_manifest_excludes_its_configured_name_when_it_is_a_symlink(tmp
     assert targets_for_changed_files(
         skill_dir / "SKILL.md", ["SKILL.md"], excludes=["SKILL.md"]
     ) == []
+
+
+def test_a_direct_manifest_keeps_its_configured_name_as_the_target(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "skills" / "alpha"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "other.md").write_text("# Other\n", encoding="utf-8")
+    manifest = skill_dir / "SKILL.md"
+    manifest.symlink_to("other.md")
+
+    assert targets_for_changed_files(manifest, ["SKILL.md"]) == [manifest]

@@ -592,6 +592,7 @@ def test_changed_only_reports_match_a_full_scan(tmp_path: Path) -> None:
     (skill_dir / "notes.md").write_text("notes\n", encoding="utf-8")
 
     def scanner(target: Path, work_dir: Path, use_llm: bool) -> ScanResult:
+        assert target == skill_dir / "SKILL.md"
         return ScanResult(json_report=_v2_report(), sarif_report=_v2_sarif())
 
     def run(changed: list[str] | None, name: str) -> tuple[int, dict]:
@@ -655,3 +656,37 @@ def test_changed_only_ignores_repository_changes_when_the_manifest_is_outside_th
 
     assert code == 0
     assert scans == []
+
+
+def test_changed_only_scan_root_above_the_workspace_keeps_the_changes(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    skill_dir = checkout / "skills" / "alpha"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("# Alpha\n", encoding="utf-8")
+    (skill_dir / "notes.md").write_text("notes\n", encoding="utf-8")
+    # A skill above the checkout, so the scan root holds the workspace.
+    (tmp_path / "SKILL.md").write_text("# Root\n", encoding="utf-8")
+    changed_paths = tmp_path / "changed-ancestor"
+    changed_paths.write_bytes(b"skills/alpha/notes.md\0")
+    output_dir = tmp_path / "out-ancestor"
+    targets: list[Path] = []
+
+    def scanner(target: Path, work_dir: Path, use_llm: bool) -> ScanResult:
+        targets.append(target)
+        return ScanResult(json_report=_v2_report(), sarif_report=_v2_sarif())
+
+    code = run_action(
+        Config(
+            path=tmp_path,
+            output_dir=output_dir,
+            fail_on="high",
+            workspace=checkout,
+            changed_only=True,
+            changed_paths_file=changed_paths,
+            excludes=["checkout/"],
+        ),
+        scanner=scanner,
+    )
+
+    assert targets == [skill_dir]
+    assert code == 1

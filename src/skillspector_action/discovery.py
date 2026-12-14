@@ -49,7 +49,9 @@ def targets_for_changed_files(
                 candidate, owner_root, patterns
             ):
                 continue
-            targets.add(scan_root)
+            # The scanner validates the name it is given, so it gets the
+            # configured manifest and not the file a link resolves to (#105).
+            targets.add(manifest)
             continue
         candidate = scan_root / relative
         # A Git change belongs to the directory containing its tracked entry.
