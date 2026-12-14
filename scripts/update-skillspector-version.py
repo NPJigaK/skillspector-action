@@ -300,7 +300,10 @@ def update_files(repo_root: Path, pin: SkillSpectorPin) -> UpdateResult:
     )
     updates.append((dockerfile_path, dockerfile, dockerfile_updated))
 
-    encoded_version = quote(f"v{pin.version}", safe=".")
+    # Shields uses doubled dashes and underscores for literal characters in
+    # static badge text, in addition to normal URL percent-encoding.
+    badge_version = f"v{pin.version}".replace("-", "--").replace("_", "__")
+    encoded_version = quote(badge_version, safe=".")
     encoded_tag = quote(pin.tag, safe="")
     badge = (
         "[![Bundled SkillSpector]("
@@ -348,7 +351,7 @@ def update_files(repo_root: Path, pin: SkillSpectorPin) -> UpdateResult:
     readme_tests_updated = _replace_once(
         readme_tests,
         r'^([ \t]*assert[ \t]+)"bundled%20SkillSpector-v[^"]+"([ \t]+in[ \t]+readme)[ \t]*$',
-        rf'\g<1>"bundled%20SkillSpector-v{pin.version}"\g<2>',
+        rf'\g<1>"bundled%20SkillSpector-{encoded_version}"\g<2>',
         "README badge version assertion",
     )
     readme_tests_updated = _replace_once(
