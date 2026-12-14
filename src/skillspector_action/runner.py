@@ -151,8 +151,9 @@ def _discover_targets(config: Config) -> list[Path]:
             print(f"No skills matched the scan path {str(config.path)!r} and exclusions.")
         return targets
 
-    scan_relative_files = _files_relative_to_scan_root(config, changed_files)
-    targets = targets_for_changed_files(config.path, scan_relative_files, excludes=config.excludes)
+    targets = targets_for_changed_files(
+        config.path, changed_files, excludes=config.excludes, workspace=config.workspace or Path.cwd()
+    )
     if not targets:
         print(f"No changed skills matched the scan path {str(config.path)!r} and exclusions.")
     return targets
@@ -188,42 +189,6 @@ def _changed_files_for_event(config: Config) -> list[str] | None:
 
 def _changed_only_fallback(reason: str) -> None:
     print(f"Changed-only fallback. {reason} Scanning all matching skills.", file=sys.stderr)
-
-
-def _files_relative_to_scan_root(config: Config, changed_files: list[str]) -> list[str]:
-    workspace = (config.workspace or Path.cwd()).resolve()
-    configured = config.path if config.path.is_absolute() else config.path.absolute()
-    scan_root = config.path.resolve()
-    # A direct manifest is scanned as that file, so its changes are relative to
-    # the directory that holds it, not to the file itself. That directory comes
-    # from the resolved manifest, because a configured name with `..` parts or a
-    # link in it must map the same Git paths a full scan would reach (#105).
-    base = scan_root.parent if scan_root.is_file() else scan_root
-    try:
-        scan_root_rel = base.relative_to(workspace)
-    except ValueError:
-        # The scan target may hold the workspace instead, as a manifest above
-        # the checkout does. Then every repository path is one of its files,
-        # under the workspace's own name (#105).
-        try:
-            workspace_rel = workspace.relative_to(base)
-        except ValueError:
-            # Neither holds the other, as a manifest generated under
-            # RUNNER_TEMP does, so no repository path is one of its files.
-            return []
-        return [(workspace_rel / changed_file).as_posix() for changed_file in changed_files]
-
-    result = []
-    for changed_file in changed_files:
-        changed_path = Path(changed_file)
-        if scan_root_rel == Path("."):
-            result.append(changed_path.as_posix())
-        else:
-            try:
-                result.append(changed_path.relative_to(scan_root_rel).as_posix())
-            except ValueError:
-                continue
-    return result
 
 
 def _replace_findings(

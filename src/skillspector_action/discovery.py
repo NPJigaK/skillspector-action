@@ -25,37 +25,43 @@ def targets_for_changed_files(
     root: Path | str,
     changed_files: Iterable[str],
     excludes: Iterable[str] = (),
+    *,
+    workspace: Path | None = None,
 ) -> list[Path]:
+    """Match Git paths relative to the workspace, or to the scan directory if omitted."""
     configured = Path(root)
     manifest = configured if configured.is_absolute() else configured.absolute()
     scan_root = configured.resolve()
     file_input = scan_root.is_file()
     owner_root = scan_root.parent if file_input else scan_root
+    change_root = workspace.resolve() if workspace is not None else owner_root
     patterns = tuple(pattern for pattern in excludes if pattern)
     targets: set[Path] = set()
+
+    if file_input:
+        if _is_excluded(manifest, manifest.parent, patterns):
+            return []
+        # Git tracks the link itself as well as files beside its destination.
+        # Resolve the parent separately to keep both directories visible.
+        parents = {manifest.parent.resolve(), owner_root}
 
     for changed_file in changed_files:
         relative = Path(changed_file)
         if relative.anchor or ".." in relative.parts:
             continue
+        # Keep the tracked entry's name even if it is a symlink or was deleted.
+        candidate = change_root / relative
         if file_input:
-            # A manifest given directly is the target, in this mode too, and the
-            # runner sends paths relative to the directory that holds it. It is
-            # scanned when the change is the manifest or a file beside it. The
-            # tracked paths decide ownership and exclusions: resolving a changed
-            # entry follows a symlink loop and hides the name `exclude` names.
-            candidate = owner_root / relative
-            if _is_excluded(manifest, manifest.parent, patterns) or _is_excluded(
-                candidate, owner_root, patterns
-            ):
+            # Nested parents can give one change two names. An exclusion under
+            # either name must apply to the entire change.
+            matches = [parent for parent in parents if candidate.is_relative_to(parent)]
+            if not matches or any(_is_excluded(candidate, parent, patterns) for parent in matches):
                 continue
             # The scanner validates the name it is given, so it gets the
             # configured manifest and not the file a link resolves to (#105).
-            targets.add(manifest)
-            continue
-        candidate = scan_root / relative
+            return [manifest]
         # A Git change belongs to the directory containing its tracked entry.
-        directory = candidate.parent if relative.parts else scan_root
+        directory = candidate.parent if candidate != scan_root else scan_root
         target = _owning_skill_target(owner_root, directory)
         if target is None:
             continue
