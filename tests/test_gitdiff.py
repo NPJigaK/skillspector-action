@@ -230,11 +230,57 @@ def test_removed_skill_replaced_by_directory_link_is_not_scanned(repo: Path) -> 
     assert _run_changed_scan(repo, repo, base) == []
 
 
-def test_changed_manifest_is_selected_with_an_explicit_file_input(repo: Path) -> None:
+def test_changed_manifest_is_selected_as_the_manifest_with_an_explicit_file_input(
+    repo: Path,
+) -> None:
     alpha = _skill(repo, "skills/alpha")
     manifest = alpha / "SKILL.md"
     base = _commit(repo)
     manifest.write_text("# Updated skill\n", encoding="utf-8")
     _commit(repo)
 
-    assert _run_changed_scan(repo, manifest, base) == [alpha]
+    # A manifest given directly is the target in this mode too, as in a full scan.
+    assert _run_changed_scan(repo, manifest, base) == [manifest]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on some Windows systems")
+@pytest.mark.parametrize("change", ["link", "sibling"])
+def test_direct_manifest_tracks_changes_on_the_link_side(repo: Path, change: str) -> None:
+    _skill(repo, "skills/alpha")
+    _skill(repo, "skills/beta")
+    selected = repo / "selected"
+    selected.mkdir()
+    manifest = selected / "SKILL.md"
+    manifest.symlink_to("../skills/alpha/SKILL.md")
+    base = _commit(repo)
+
+    if change == "link":
+        manifest.unlink()
+        manifest.symlink_to("../skills/beta/SKILL.md")
+        changed_path = "selected/SKILL.md"
+    else:
+        (selected / "notes.md").write_text("Updated notes\n", encoding="utf-8")
+        changed_path = "selected/notes.md"
+    _commit(repo)
+
+    assert changed_files_from_git(repo, base) == [changed_path]
+    assert _run_changed_scan(repo, manifest, base) == [manifest]
+    assert _run_changed_scan(repo, manifest, base, excludes=["SKILL.md"]) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on some Windows systems")
+def test_nested_manifest_link_respects_excludes_relative_to_either_parent(repo: Path) -> None:
+    (repo / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
+    selected = repo / "selected"
+    selected.mkdir()
+    manifest = selected / "SKILL.md"
+    manifest.symlink_to("../SKILL.md")
+    base = _commit(repo)
+
+    (selected / "docs").mkdir()
+    (selected / "docs/notes.md").write_text("Updated notes\n", encoding="utf-8")
+    _commit(repo)
+
+    assert _run_changed_scan(repo, manifest, base) == [manifest]
+    assert _run_changed_scan(repo, manifest, base, excludes=["selected/docs/**"]) == []
+    assert _run_changed_scan(repo, manifest, base, excludes=["docs/**"]) == []

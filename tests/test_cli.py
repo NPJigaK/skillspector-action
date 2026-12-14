@@ -582,3 +582,163 @@ def test_sarif_baseline_identity_uses_v2_canonical_message() -> None:
         "rule_id": "LP3",
         "message": "Without declared permissions the skill's intent is opaque and cannot be validated.",
     }
+
+
+def test_changed_only_reports_match_a_full_scan(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    skill_dir = workspace / "skills" / "alpha"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("# Alpha\n", encoding="utf-8")
+    (skill_dir / "notes.md").write_text("notes\n", encoding="utf-8")
+
+    def scanner(target: Path, work_dir: Path, use_llm: bool) -> ScanResult:
+        assert target == skill_dir / "SKILL.md"
+        return ScanResult(json_report=_v2_report(), sarif_report=_v2_sarif())
+
+    def run(changed: list[str] | None, name: str) -> tuple[int, dict]:
+        changed_paths = None
+        if changed is not None:
+            changed_paths = tmp_path / f"changed-{name}"
+            changed_paths.write_bytes(b"".join(path.encode() + b"\0" for path in changed))
+        output_dir = tmp_path / f"out-{name}"
+        code = run_action(
+            Config(
+                path=skill_dir / "SKILL.md",
+                output_dir=output_dir,
+                fail_on="high",
+                workspace=workspace,
+                changed_only=changed is not None,
+                changed_paths_file=changed_paths,
+            ),
+            scanner=scanner,
+        )
+        return code, json.loads((output_dir / "results.json").read_text(encoding="utf-8"))
+
+    full_code, full = run(None, "full")
+    manifest_code, manifest = run(["skills/alpha/SKILL.md"], "manifest")
+    support_code, support = run(["skills/alpha/notes.md"], "support")
+
+    assert full["findings_count"] == 1
+    assert full["risk_score"] == 62
+    for code, summary in ((manifest_code, manifest), (support_code, support)):
+        assert code == full_code
+        assert summary["findings_count"] == full["findings_count"]
+        assert summary["risk_score"] == full["risk_score"]
+
+
+@pytest.mark.parametrize("manifest_kind", ["normalised", "linked-dir", "linked-file"])
+@pytest.mark.parametrize("changed", ["skills/alpha/SKILL.md", "skills/alpha/notes.md"])
+def test_changed_only_scan_matches_a_full_scan_through_a_normalised_or_linked_manifest(
+    tmp_path: Path, manifest_kind: str, changed: str
+) -> None:
+    workspace = tmp_path / "workspace"
+    skill_dir = workspace / "skills" / "alpha"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("# Alpha\n", encoding="utf-8")
+    (skill_dir / "notes.md").write_text("notes\n", encoding="utf-8")
+    if manifest_kind == "normalised":
+        manifest = workspace / "skills" / "alpha" / ".." / "alpha" / "SKILL.md"
+    elif manifest_kind == "linked-dir":
+        (workspace / "linked").symlink_to(skill_dir, target_is_directory=True)
+        manifest = workspace / "linked" / "SKILL.md"
+    else:
+        manifest = workspace / "linked" / "SKILL.md"
+        manifest.parent.mkdir()
+        manifest.symlink_to(skill_dir / "SKILL.md")
+
+    def scan(changed_only: bool, changed_paths: Path | None) -> tuple[int, list[Path]]:
+        targets: list[Path] = []
+
+        def scanner(target: Path, work_dir: Path, use_llm: bool) -> ScanResult:
+            targets.append(target)
+            return ScanResult(json_report=_v2_report(), sarif_report=_v2_sarif())
+
+        code = run_action(
+            Config(
+                path=manifest,
+                output_dir=tmp_path / f"out-{changed_only}-{Path(changed).name}",
+                fail_on="high",
+                workspace=workspace,
+                changed_only=changed_only,
+                changed_paths_file=changed_paths,
+            ),
+            scanner=scanner,
+        )
+        return code, targets
+
+    changed_paths = tmp_path / "changed"
+    changed_paths.write_bytes(changed.encode() + b"\0")
+    full_code, full_targets = scan(False, None)
+    changed_code, changed_targets = scan(True, changed_paths)
+
+    # The configured manifest is the target in both modes, so a linked manifest
+    # is rejected by the scanner in both modes instead of scanning nothing.
+    assert full_targets == [manifest]
+    assert changed_targets == full_targets
+    assert changed_code == full_code
+
+
+def test_changed_only_ignores_repository_changes_when_the_manifest_is_outside_the_workspace(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "README.md").write_text("# Repo\n", encoding="utf-8")
+    manifest = tmp_path / "runner temp" / "SKILL.md"
+    manifest.parent.mkdir()
+    manifest.write_text("# Skill\n", encoding="utf-8")
+    changed_paths = tmp_path / "changed"
+    changed_paths.write_bytes(b"README.md\0")
+    scans: list[Path] = []
+
+    def scanner(target: Path, work_dir: Path, use_llm: bool) -> ScanResult:
+        scans.append(target)
+        return ScanResult(json_report=_v2_report(), sarif_report=_v2_sarif())
+
+    code = run_action(
+        Config(
+            path=manifest,
+            output_dir=tmp_path / "out",
+            workspace=workspace,
+            changed_only=True,
+            changed_paths_file=changed_paths,
+        ),
+        scanner=scanner,
+    )
+
+    assert code == 0
+    assert scans == []
+
+
+def test_changed_only_scan_root_above_the_workspace_keeps_the_changes(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    skill_dir = checkout / "skills" / "alpha"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("# Alpha\n", encoding="utf-8")
+    (skill_dir / "notes.md").write_text("notes\n", encoding="utf-8")
+    # A skill above the checkout, so the scan root holds the workspace.
+    (tmp_path / "SKILL.md").write_text("# Root\n", encoding="utf-8")
+    changed_paths = tmp_path / "changed-ancestor"
+    changed_paths.write_bytes(b"skills/alpha/notes.md\0")
+    output_dir = tmp_path / "out-ancestor"
+    targets: list[Path] = []
+
+    def scanner(target: Path, work_dir: Path, use_llm: bool) -> ScanResult:
+        targets.append(target)
+        return ScanResult(json_report=_v2_report(), sarif_report=_v2_sarif())
+
+    code = run_action(
+        Config(
+            path=tmp_path,
+            output_dir=output_dir,
+            fail_on="high",
+            workspace=checkout,
+            changed_only=True,
+            changed_paths_file=changed_paths,
+            excludes=["checkout/"],
+        ),
+        scanner=scanner,
+    )
+
+    assert targets == [skill_dir]
+    assert code == 1

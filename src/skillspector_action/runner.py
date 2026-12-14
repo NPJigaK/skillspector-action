@@ -151,8 +151,9 @@ def _discover_targets(config: Config) -> list[Path]:
             print(f"No skills matched the scan path {str(config.path)!r} and exclusions.")
         return targets
 
-    scan_relative_files = _files_relative_to_scan_root(config, changed_files)
-    targets = targets_for_changed_files(config.path, scan_relative_files, excludes=config.excludes)
+    targets = targets_for_changed_files(
+        config.path, changed_files, excludes=config.excludes, workspace=config.workspace or Path.cwd()
+    )
     if not targets:
         print(f"No changed skills matched the scan path {str(config.path)!r} and exclusions.")
     return targets
@@ -188,27 +189,6 @@ def _changed_files_for_event(config: Config) -> list[str] | None:
 
 def _changed_only_fallback(reason: str) -> None:
     print(f"Changed-only fallback. {reason} Scanning all matching skills.", file=sys.stderr)
-
-
-def _files_relative_to_scan_root(config: Config, changed_files: list[str]) -> list[str]:
-    workspace = (config.workspace or Path.cwd()).resolve()
-    scan_root = config.path.resolve()
-    try:
-        scan_root_rel = scan_root.relative_to(workspace)
-    except ValueError:
-        return changed_files
-
-    result = []
-    for changed_file in changed_files:
-        changed_path = Path(changed_file)
-        if scan_root_rel == Path("."):
-            result.append(changed_path.as_posix())
-        else:
-            try:
-                result.append(changed_path.relative_to(scan_root_rel).as_posix())
-            except ValueError:
-                continue
-    return result
 
 
 def _replace_findings(
