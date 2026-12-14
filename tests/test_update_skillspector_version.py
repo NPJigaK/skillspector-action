@@ -251,11 +251,17 @@ def test_fixture_versions_cannot_become_shell_or_output_injection(bad_version: s
 
 
 @pytest.mark.parametrize(
-    ('version', 'tag'),
-    [('2.14.0+cu12', 'v2.14.0+cu12'), ('2.14.0-rc1', 'v2.14.0-rc1'), ('2.14.0_rc1', 'v2.14.0_rc1'),
-     ('2.14.0', 'release/2.14.0+build')],
+    ("version", "tag", "expected_badge", "expected_tag_path"),
+    [
+        ("2.14.0+cu12", "v2.14.0+cu12", "v2.14.0%2Bcu12", "v2.14.0%2Bcu12"),
+        ("2.14.0-rc1", "v2.14.0-rc1", "v2.14.0--rc1", "v2.14.0-rc1"),
+        ("2.14.0_rc1", "v2.14.0_rc1", "v2.14.0__rc1", "v2.14.0_rc1"),
+        ("2.14.0", "release/2.14.0+build", "v2.14.0", "release%2F2.14.0%2Bbuild"),
+    ],
 )
-def test_updated_badge_roundtrips_version_and_release_tag(checkout: Path, version: str, tag: str) -> None:
+def test_updated_badge_roundtrips_version_and_release_tag(
+    checkout: Path, version: str, tag: str, expected_badge: str, expected_tag_path: str
+) -> None:
     from urllib.parse import unquote, urlsplit
 
     pin = SkillSpectorPin(tag=tag, version=version, sha='b' * 40,
@@ -266,6 +272,8 @@ def test_updated_badge_roundtrips_version_and_release_tag(checkout: Path, versio
     line = next(line for line in readme.splitlines() if line.startswith('[![Bundled SkillSpector]'))
     badge_url, release_url = re.search(r'\]\((https://img\.shields\.io/[^)]+)\)\]\(([^)]+)\)', line).groups()
     encoded_message = urlsplit(badge_url).path.removeprefix('/badge/bundled%20SkillSpector-').removesuffix('-76B900')
+    assert encoded_message == expected_badge
+    assert urlsplit(release_url).path == f"/NVIDIA/SkillSpector/releases/tag/{expected_tag_path}"
     # Shields' static path uses doubled hyphens and underscores for literals.
     assert re.fullmatch(r'(?:[^_-]|--|__)*', unquote(encoded_message))
     message = unquote(encoded_message).replace('--', '-').replace('__', '_')
