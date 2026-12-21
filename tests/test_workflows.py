@@ -2,8 +2,8 @@ from pathlib import Path
 
 import yaml
 
-PINNED_SKILLSPECTOR_VERSION = "2.13.9"
-PINNED_SKILLSPECTOR_REF = "9af01233e8f77a83c230829787e243e56d5c24e7"
+PINNED_SKILLSPECTOR_VERSION = "2.14.0"
+PINNED_SKILLSPECTOR_REF = "507556b02a3025923859f9e6bc3b539d46ef8c4e"
 
 
 def test_dockerfile_pins_skillspector_ref() -> None:
