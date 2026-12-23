@@ -2,7 +2,7 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/NPJigaK/skillspector-action/ci.yml?branch=main&label=CI)](https://github.com/NPJigaK/skillspector-action/actions/workflows/ci.yml?query=branch%3Amain)
 [![Action release](https://img.shields.io/github/v/release/NPJigaK/skillspector-action?display_name=tag&sort=semver&label=action)](https://github.com/NPJigaK/skillspector-action/releases/latest)
-[![Bundled SkillSpector](https://img.shields.io/badge/bundled%20SkillSpector-v2.13.9-76B900?logo=nvidia&logoColor=white)](https://github.com/NVIDIA/SkillSpector/releases/tag/v2.13.9)
+[![Bundled SkillSpector](https://img.shields.io/badge/bundled%20SkillSpector-v2.14.0-76B900?logo=nvidia&logoColor=white)](https://github.com/NVIDIA/SkillSpector/releases/tag/v2.14.0)
 [![Upstream latest](https://img.shields.io/github/v/release/NVIDIA/SkillSpector?display_name=tag&sort=date&label=upstream%20latest)](https://github.com/NVIDIA/SkillSpector/releases/latest)
 [![License](https://img.shields.io/github/license/NPJigaK/skillspector-action)](LICENSE)
 
@@ -126,7 +126,7 @@ The `@v1` reference is a moving major tag. Scanner updates can change findings, 
 - `NPJigaK/skillspector-action@v1.2.2` selects a specific release.
 - `NPJigaK/skillspector-action@<full-commit-sha>` pins the action to a specific commit. Use the full SHA of a published Action release so the [matching scanner image](docs/advanced-usage.md#pinning) is available.
 
-The runtime image currently bundles SkillSpector **v2.13.9**, pinned to its full upstream commit [`9af01233e8f77a83c230829787e243e56d5c24e7`](https://github.com/NVIDIA/SkillSpector/commit/9af01233e8f77a83c230829787e243e56d5c24e7).
+The runtime image currently bundles SkillSpector **v2.14.0**, pinned to its full upstream commit [`507556b02a3025923859f9e6bc3b539d46ef8c4e`](https://github.com/NVIDIA/SkillSpector/commit/507556b02a3025923859f9e6bc3b539d46ef8c4e).
 
 The [maintenance workflow](.github/workflows/update-skillspector.yml) checks for upstream releases weekly and opens an update PR for review. After the maintenance PR is merged and CI passes on `main`, the release workflow publishes a patch, updates `@v1`, and verifies the published scanner version.
 
