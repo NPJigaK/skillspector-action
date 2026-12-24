@@ -179,6 +179,81 @@ def test_overall_assessment_and_finding_thresholds(
     assert summary.strip() == (output_dir / "summary.md").read_text(encoding="utf-8").strip()
 
 
+def test_changed_skills_share_one_count_limit_after_baseline(tmp_path: Path, monkeypatch, capsys) -> None:
+    for name in ("alpha", "beta", "untouched"):
+        skill = tmp_path / name
+        skill.mkdir()
+        (skill / "SKILL.md").write_text(f"# {name}\n", encoding="utf-8")
+        (skill / "notes.md").write_text("updated\n", encoding="utf-8")
+
+    # Changing only notes still selects existing findings in each manifest.
+    changed = tmp_path / "changed"
+    changed.write_bytes(b"alpha/notes.md\0beta/notes.md\0")
+    baseline = tmp_path / "baseline.json"
+    approved = {
+        "rule_id": "SC2",
+        "path": "alpha/SKILL.md",
+        "message_hash": message_hash("External Script Fetching")[:16],
+    }
+    baseline.write_text(json.dumps({"version": 1, "findings": [approved]}), encoding="utf-8")
+    output_dir = tmp_path / "results"
+    github_output = tmp_path / "github_output"
+    step_summary = tmp_path / "step_summary"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(github_output))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(step_summary))
+
+    def scanner(target: Path, work_dir: Path, use_llm: bool) -> ScanResult:
+        assert target.name in {"alpha", "beta"}
+        report = _v2_report()
+        issue = report["issues"][0]
+        report["issues"].extend(
+            [
+                {**issue, "id": "SC3", "severity": "CRITICAL" if target.name == "beta" else "HIGH"},
+                {**issue, "id": "SC4", "severity": "MEDIUM"},
+            ]
+        )
+        return ScanResult(report, _v2_sarif())
+
+    code = run_action(
+        Config(
+            path=tmp_path,
+            workspace=tmp_path,
+            output_dir=output_dir,
+            baseline=baseline,
+            changed_only=True,
+            changed_paths_file=changed,
+            fail_on="critical",
+            min_score=62,
+            count_severity="high",
+            max_findings=2,
+        ),
+        scanner=scanner,
+    )
+
+    assert code == 1
+    results = json.loads((output_dir / "results.json").read_text(encoding="utf-8"))
+    assert results["scanned_count"] == 2
+    assert results["suppressed_count"] == 1
+    assert results["findings_count"] == len(results["findings"]) == 5
+    assert "findings-count=5" in github_output.read_text(encoding="utf-8").splitlines()
+    assert results["policy"] == {
+        "passed": False,
+        "failures": [
+            {"check": "fail-on", "actual": "critical", "limit": "critical"},
+            {"check": "min-score", "actual": 62, "limit": 62},
+            {"check": "max-findings", "count_severity": "high", "actual": 3, "limit": 2},
+        ],
+    }
+    assert (output_dir / "results.sarif").is_file()
+    markdown = (output_dir / "summary.md").read_text(encoding="utf-8")
+    assert step_summary.read_text(encoding="utf-8").strip() == markdown.strip()
+    assert "**medium**" in markdown
+    log = capsys.readouterr().err
+    for reason in ("`fail-on`: critical >= critical", "`min-score`: 62 >= 62", "`max-findings` (high and above): 3 > 2"):
+        assert reason in markdown
+        assert reason in log
+
+
 def _scan_output_paths(command: list[str]) -> tuple[Path, Path]:
     json_path = Path(command[command.index("--output") + 1])
     sarif_arg = command[command.index("--report") + 1]

@@ -17,8 +17,10 @@ from .gitdiff import changed_files_from_git, decode_changed_paths, fetch_ref
 from .report_paths import ReportPaths
 from .report_validation import ScanReportError, validate_scan_reports
 from .reports import (
+    SEVERITY_RANK,
     extract_findings,
     findings_field,
+    format_policy_failure,
     highest_severity,
     merge_json_reports,
     merge_sarif_reports,
@@ -91,6 +93,10 @@ def run_action(config: Config, scanner: Scanner | None = None) -> int:
         print(f"WARNING {warning}", file=sys.stderr)
 
     summary = merge_json_reports(json_reports, suppressed_findings=suppressed_findings, findings=active_findings)
+    policy = evaluate_policy(
+        summary, config.fail_on, config.min_score, max_findings=config.max_findings, count_severity=config.count_severity
+    )
+    summary["policy"] = policy
     sarif = merge_sarif_reports(sarif_reports, paths=sarif_paths)
     markdown = render_markdown_summary(summary, scanner_assessments=scanner_assessments)
 
@@ -104,7 +110,9 @@ def run_action(config: Config, scanner: Scanner | None = None) -> int:
     _write_outputs(summary, json_path, sarif_path, markdown_path)
     _append_step_summary(markdown)
 
-    return 1 if should_fail(summary, config.fail_on, config.min_score) else 0
+    for failure in policy["failures"]:
+        print(f"Policy failed: {format_policy_failure(failure)}", file=sys.stderr)
+    return 0 if policy["passed"] else 1
 
 
 def run_skillspector(target: Path, work_dir: Path, use_llm: bool) -> ScanResult:
@@ -134,17 +142,48 @@ def _read_scan_report(path: Path, target: Path) -> Any:
         raise ScanReportError(f"Could not read SkillSpector {label}: {exc}") from exc
 
 
-def should_fail(summary: dict[str, Any], fail_on: str, min_score: int | None) -> bool:
+def evaluate_policy(
+    summary: dict[str, Any],
+    fail_on: str,
+    min_score: int | None,
+    max_findings: int | None = None,
+    count_severity: str = "all",
+) -> dict[str, Any]:
+    failures: list[dict[str, Any]] = []
     score = int(summary.get("risk_score", 0) or 0)
     severity = normalize_severity(summary.get("risk_severity"))
 
+    if fail_on != "none" and SEVERITY_RANK[severity] >= SEVERITY_RANK[fail_on]:
+        failures.append({"check": "fail-on", "actual": severity, "limit": fail_on})
     if min_score is not None and score >= min_score:
-        return True
-    if fail_on == "high" and severity in {"high", "critical"}:
-        return True
-    if fail_on == "critical" and severity == "critical":
-        return True
-    return False
+        failures.append({"check": "min-score", "actual": score, "limit": min_score})
+    if max_findings is not None:
+        findings = summary["findings"]
+        if count_severity == "all":
+            count = len(findings)
+        else:
+            minimum = SEVERITY_RANK[count_severity]
+            count = sum(SEVERITY_RANK[normalize_severity(finding["severity"])] >= minimum for finding in findings)
+        if count > max_findings:
+            failures.append(
+                {
+                    "check": "max-findings",
+                    "count_severity": count_severity,
+                    "actual": count,
+                    "limit": max_findings,
+                }
+            )
+    return {"passed": not failures, "failures": failures}
+
+
+def should_fail(
+    summary: dict[str, Any],
+    fail_on: str,
+    min_score: int | None,
+    max_findings: int | None = None,
+    count_severity: str = "all",
+) -> bool:
+    return not evaluate_policy(summary, fail_on, min_score, max_findings, count_severity)["passed"]
 
 
 def _discover_targets(config: Config) -> list[Path]:

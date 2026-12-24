@@ -60,6 +60,14 @@ jobs:
           path: skillspector-ci/clean
           artifact-name: report-round-trip-${{ github.run_attempt }}-clean
 
+      - name: Report findings without setting thresholds
+        id: default_scan
+        uses: ./
+        with:
+          image: skillspector-action:test
+          path: tests/fixtures/unsafe-skill
+          artifact-name: report-round-trip-${{ github.run_attempt }}-default
+
       - name: Scan a skill that fails policy
         id: policy_scan
         uses: ./
@@ -69,6 +77,17 @@ jobs:
           path: tests/fixtures/unsafe-skill
           fail-on: high
           artifact-name: report-round-trip-${{ github.run_attempt }}-policy
+
+      - name: Fail on the number of high or critical findings
+        id: count_scan
+        uses: ./
+        continue-on-error: true
+        with:
+          image: skillspector-action:test
+          path: tests/fixtures/unsafe-skill
+          max-findings: "0"
+          count-severity: high
+          artifact-name: report-round-trip-${{ github.run_attempt }}-count
 
       - name: Interrupt a scan before report generation
         id: interrupted_scan
@@ -91,7 +110,9 @@ jobs:
       - name: Verify scan outcomes and downloaded reports
         env:
           CLEAN_SCAN: ${{ toJSON(steps.clean_scan) }}
+          DEFAULT_SCAN: ${{ toJSON(steps.default_scan) }}
           POLICY_SCAN: ${{ toJSON(steps.policy_scan) }}
+          COUNT_SCAN: ${{ toJSON(steps.count_scan) }}
           INTERRUPTED_SCAN: ${{ toJSON(steps.interrupted_scan) }}
           DOWNLOADED_REPORTS: ${{ steps.report_artifacts.outputs.download-path }}
         run: |
@@ -102,7 +123,10 @@ jobs:
           from pathlib import Path
 
           reports = {"json": "results.json", "sarif": "results.sarif", "markdown": "summary.md"}
-          cases = {"clean": "success", "policy": "failure", "interrupted": "failure"}
+          cases = {
+              "clean": "success", "default": "success",
+              "policy": "failure", "count": "failure", "interrupted": "failure",
+          }
           scans = {case: json.loads(os.environ[f"{case.upper()}_SCAN"]) for case in cases}
           for case, outcome in cases.items():
               assert scans[case]["outcome"] == outcome, (case, scans[case]["outcome"])
@@ -112,11 +136,12 @@ jobs:
           prefix = f"report-round-trip-{os.environ['GITHUB_RUN_ATTEMPT']}"
           download_dir = Path(os.environ["DOWNLOADED_REPORTS"])
           artifact_names = {entry.name for entry in download_dir.glob("*")}
-          assert artifact_names == {f"{prefix}-clean", f"{prefix}-policy"}, artifact_names
+          report_cases = ("clean", "default", "policy", "count")
+          assert artifact_names == {f"{prefix}-{case}" for case in report_cases}, artifact_names
 
           runner_temp = Path(os.environ["RUNNER_TEMP"]).resolve()
           report_parents = set()
-          for case in ("clean", "policy"):
+          for case in report_cases:
               artifact = download_dir / f"{prefix}-{case}"
               artifact_files = {entry.name for entry in artifact.iterdir()}
               assert artifact_files == set(reports.values()), (case, artifact_files)
@@ -141,14 +166,26 @@ jobs:
 
               summary = json.loads((artifact / reports["json"]).read_text(encoding="utf-8"))
               count = summary["findings_count"]
-              assert summary["scanned_count"] == 1, (case, summary["scanned_count"])
+              assert summary["scanned_count"] == int(outputs["scanned-count"]) == 1, (case, summary["scanned_count"])
               assert count == len(summary["findings"]) == int(outputs["findings-count"]), (case, count)
+              assert outputs["risk-severity"] == summary["risk_severity"], case
+              assert float(outputs["risk-score"]) == summary["risk_score"], case
+              failures = summary["policy"]["failures"]
+              assert summary["policy"]["passed"] == (cases[case] == "success") == (not failures), case
               if case == "clean":
                   assert count == 0, count
               else:
                   assert count > 0 and summary["risk_severity"] in {"high", "critical"}, count
+              if case == "policy":
+                  assert [failure["check"] for failure in failures] == ["fail-on"], failures
+              if case == "count":
+                  (failure,) = failures
+                  assert failure["check"] == "max-findings", failure
+                  assert failure["limit"] == 0 and failure["count_severity"] == "high", failure
+                  expected = sum(f["severity"].strip().lower() in {"high", "critical"} for f in summary["findings"])
+                  assert failure["actual"] == expected > 0, failure
 
-          assert len(report_parents) == 2, report_parents
+          assert len(report_parents) == len(report_cases), report_parents
           legacy_file = Path("skillspector-results/unrelated.txt")
           assert legacy_file.read_text(encoding="utf-8") == "Unrelated workspace file.\n"
           PY

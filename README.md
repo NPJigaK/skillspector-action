@@ -8,7 +8,7 @@
 
 Scan AI agent skills for security risks in GitHub Actions with [NVIDIA SkillSpector](https://github.com/NVIDIA/SkillSpector).
 
-The action finds directories containing `SKILL.md` and lists findings in the job summary. The default static scan needs no LLM API key. You can [set a severity or risk score threshold](#configure-the-scan) to fail CI.
+The action finds directories containing `SKILL.md` and lists findings in the job summary. The default static scan needs no LLM API key. You can [fail CI based on severity, risk score or finding count](#configure-the-scan).
 
 [Quick start](#quick-start) · [Examples](#examples) · [Inputs](#inputs) · [Outputs](#outputs) · [Advanced usage](docs/advanced-usage.md)
 
@@ -39,7 +39,7 @@ jobs:
 
 This example sets `fail-on: critical` explicitly. A skill with only high findings can still pass even if SkillSpector [rates the skill critical overall](#how-thresholds-work). Use `fail-on: high` to fail on both high and critical findings.
 
-For report-only scans, use the v1 defaults (`fail-on: none` and no `min-score`). Scan errors and invalid reports still fail the job.
+For report-only scans, use the v1 defaults (`fail-on: none` with `min-score` and `max-findings` unset). Scan errors and invalid reports still fail the job.
 
 Open the workflow run in **Actions** to review the job summary. Download the `skillspector-results` artifact for `results.json`, `results.sarif`, and `summary.md`.
 
@@ -55,7 +55,7 @@ Open the workflow run in **Actions** to review the job summary. Download the `sk
 
 ### How thresholds work
 
-SkillSpector gives each skill an **overall assessment**. Each finding also has its own **severity**. The action checks `risk-severity` for `fail-on` and `risk-score` for `min-score`. If you set both thresholds, meeting either one fails the step.
+SkillSpector gives each skill an **overall assessment**. Each finding also has its own **severity**. The action checks `risk-severity` for `fail-on`, `risk-score` for `min-score` and the number of matching findings for `max-findings`. The step fails if any enabled check fails.
 
 For example, SkillSpector rates a skill **CRITICAL** overall. Its highest active finding is **HIGH**. The action outputs `risk-severity: high` and `risk-score: 90`.
 
@@ -65,7 +65,23 @@ For example, SkillSpector rates a skill **CRITICAL** overall. Its highest active
 | `fail-on: high` | Fails. A high finding meets the threshold. |
 | `fail-on: critical` and `min-score: 90` | Fails. The score reaches the threshold. |
 
-Completed scans still upload reports when a threshold is met. See [how to read the summary](docs/advanced-usage.md#reading-the-scan-summary) for baseline and multi-skill behavior.
+Completed scans still upload reports when a check fails. The [job summary](docs/advanced-usage.md#reading-the-scan-summary) shows each failed check with its actual value and limit.
+
+### Limit the number of findings
+
+To allow up to two high findings across all scanned skills and fail on any critical finding, use this step in the quick start.
+
+```yaml
+- uses: NPJigaK/skillspector-action@v1
+  with:
+    fail-on: critical
+    count-severity: high
+    max-findings: 2
+```
+
+Two high findings pass. A third high finding exceeds the limit. A single critical finding fails `fail-on` even below the count limit. Medium and lower findings stay in the reports.
+
+To require zero active findings of any severity, set only `max-findings: 0`. The count excludes [baseline approvals](docs/advanced-usage.md#baseline). With `changed-only: true` it includes existing findings in every selected skill.
 
 ### Scan changed skills on pull requests
 
@@ -99,8 +115,10 @@ For untrusted pull requests, use `pull_request` and avoid `pull_request_target`.
 | --- | --- | --- |
 | `path` | `.` | Directory or `SKILL.md` file to scan. Relative paths are resolved from the checkout. |
 | `changed-only` | `false` | On pull requests, scan only changed skill directories. |
-| `fail-on` | `none` | Set the [severity threshold](#how-thresholds-work) to `high` or `critical`. Use `none` to disable the severity check. |
+| `fail-on` | `none` | Fail at or above `low`, `medium`, `high` or `critical`. Use `none` to disable only the [severity check](#how-thresholds-work). |
 | `min-score` | empty | Fail when the highest risk score reaches or exceeds this integer. |
+| `max-findings` | empty | Fail when the [matching count](#limit-the-number-of-findings) exceeds this nonnegative integer. Leave empty for no limit. |
+| `count-severity` | `all` | Count all active findings or those at or above `info`, `low`, `medium`, `high` or `critical`. Only affects `max-findings`. |
 | `upload-sarif` | `false` | Upload the SARIF report to GitHub Code Scanning. |
 | `exclude` | empty | [Glob patterns](docs/advanced-usage.md#exclude-patterns) to skip, separated by commas or newlines. |
 | `baseline` | empty | Path to a [JSON baseline](docs/advanced-usage.md#baseline) of reviewed findings to suppress. |
@@ -120,7 +138,7 @@ Add `id: scan` to the SkillSpector step to use its outputs in later steps of the
 | `markdown` | Path to the Markdown summary. |
 | `risk-score` | Highest risk score across scanned skills. |
 | `risk-severity` | Severity used by `fail-on`, normally the [highest active finding severity](docs/advanced-usage.md#reading-the-scan-summary). |
-| `findings-count` | Finding count after suppressions. |
+| `findings-count` | All active findings after suppressions, regardless of `count-severity`. |
 | `scanned-count` | Number of skill targets scanned. |
 
 Each scan writes reports to a separate temporary directory. If you run multiple scans in one workflow, give each a distinct `artifact-name`.

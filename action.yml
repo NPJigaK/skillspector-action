@@ -15,13 +15,21 @@ inputs:
     required: false
     default: "false"
   fail-on:
-    description: Fail when risk-severity reaches high or critical. Set none to disable this check.
+    description: Fail when risk-severity reaches the selected threshold (low, medium, high, or critical). Set none to disable this check.
     required: false
     default: "none"
   min-score:
     description: Optional numeric risk score threshold that fails the action.
     required: false
     default: ""
+  max-findings:
+    description: Fail when the number of findings after baseline suppression exceeds this non-negative integer. Leave empty to disable this check.
+    required: false
+    default: ""
+  count-severity:
+    description: Count all findings or only those at or above info, low, medium, high, or critical. Applies only when max-findings is set.
+    required: false
+    default: "all"
   upload-sarif:
     description: Upload the generated SARIF report to GitHub Code Scanning.
     required: false
@@ -64,7 +72,7 @@ outputs:
     description: Severity used by fail-on, normally the highest active finding severity.
     value: ${{ steps.scan.outputs['risk-severity'] }}
   findings-count:
-    description: Finding count after suppressions.
+    description: All active findings after suppressions, regardless of count-severity.
     value: ${{ steps.scan.outputs['findings-count'] }}
   scanned-count:
     description: Number of skill targets scanned.
@@ -83,6 +91,8 @@ runs:
         SKILLSPECTOR_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_MIN_SCORE: ${{ inputs.min-score }}
+        INPUT_MAX_FINDINGS: ${{ inputs.max-findings }}
+        INPUT_COUNT_SEVERITY: ${{ inputs.count-severity }}
         INPUT_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
         INPUT_EXCLUDE: ${{ inputs.exclude }}
         INPUT_BASELINE: ${{ inputs.baseline }}

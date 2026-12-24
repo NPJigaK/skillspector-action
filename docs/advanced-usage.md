@@ -41,6 +41,16 @@ The [quick start](../README.md#quick-start) checks the `risk-severity` output wi
 
 The `risk-score` output is the highest score used for `min-score`. With multiple skills, the highest score, overall assessment and highest finding severity can come from different skills. The per-skill reports in `results.json` reflect baseline processing, which can change assessment fields.
 
+### Counting active findings
+
+[`max-findings`](../README.md#limit-the-number-of-findings) applies once across the selected skills. Each entry in the top-level `findings` array in `results.json` counts once, even if it has multiple occurrences. Baseline approvals and report-level severities from empty lists contribute zero. In [changed-only scans](#changed-only-scanning), a change to a supporting file selects the whole skill, including findings in unchanged files.
+
+Use decimal digits (`0`–`9`) for the limit. A matching count equal to the limit passes. Empty or omitted limits disable the count check. The action still validates `count-severity` if you supply it without a limit.
+
+The action trims surrounding whitespace and ignores case for severity names. Use the names in the [inputs table](../README.md#inputs) for thresholds. For both severity checks and counting, scanner labels `note`, `warning` and `error` rank alongside `info`, `low` and `medium`, respectively. With `count-severity: medium`, both `error` and `medium` count, along with `high` and `critical`.
+
+The `policy.passed` field in `results.json` is true when no enabled check failed. Each entry in `policy.failures` includes `check`, `actual` and `limit`. A `max-findings` failure also includes `count_severity`. The log and job summary show all violations, even if the same finding triggered more than one check.
+
 ## Report paths
 
 For local scans, the JSON finding list and Markdown summary show paths relative

@@ -97,6 +97,17 @@ def merge_sarif_reports(
     }
 
 
+def format_policy_failure(failure: dict[str, Any]) -> str:
+    check = failure["check"]
+    actual = failure["actual"]
+    limit = failure["limit"]
+    if check == "max-findings":
+        severity = failure["count_severity"]
+        scope = "all" if severity == "all" else f"{severity} and above"
+        return f"`{check}` ({scope}): {actual} > {limit}"
+    return f"`{check}`: {actual} >= {limit}"
+
+
 def render_markdown_summary(summary: dict[str, Any], *, scanner_assessments: Sequence[str] = ()) -> str:
     findings = summary.get("findings", [])
     finding_severity = highest_severity(finding.get("severity", "none") for finding in findings)
@@ -119,6 +130,10 @@ def render_markdown_summary(summary: dict[str, Any], *, scanner_assessments: Seq
     if policy_severity != finding_severity:
         lines.append(f"- Severity used for `fail-on`: {policy_severity}")
     lines.append("")
+    if failures := summary.get("policy", {}).get("failures"):
+        lines.extend(["## Policy failures", ""])
+        lines.extend(f"- {format_policy_failure(failure)}" for failure in failures)
+        lines.append("")
     if findings:
         lines.extend(["## Findings", ""])
         for finding in findings:

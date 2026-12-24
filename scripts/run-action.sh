@@ -85,6 +85,8 @@ docker_args=(
   -e "INPUT_CHANGED_ONLY=${changed_only}"
   -e INPUT_FAIL_ON
   -e INPUT_MIN_SCORE
+  -e INPUT_MAX_FINDINGS
+  -e INPUT_COUNT_SEVERITY
   -e INPUT_EXCLUDE
   -e "INPUT_BASELINE=${input_baseline}"
   -e INPUT_LLM
