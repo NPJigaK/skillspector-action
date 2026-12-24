@@ -38,6 +38,10 @@ def test_action_metadata_declares_inputs_outputs_and_composite_runtime() -> None
     assert scan["env"]["INPUT_ON_EMPTY"] == "${{ inputs.on-empty }}"
     assert scan["env"]["INPUT_MAX_FINDINGS"] == "${{ inputs.max-findings }}"
     assert scan["env"]["INPUT_COUNT_SEVERITY"] == "${{ inputs.count-severity }}"
+    for name in ("fail-on-assessment", "badge", "badge-label", "badge-format"):
+        env = "INPUT_" + name.replace("-", "_").upper()
+        assert scan["env"][env] == "${{ inputs." + name + " }}"
+        assert f"-e {env}\n" in Path("scripts/run-action.sh").read_text(encoding="utf-8")
 
     for output_name in ["sarif", "json", "markdown", "risk-score", "risk-severity", "findings-count", "scanned-count"]:
         assert output_name in action["outputs"]
@@ -50,6 +54,11 @@ def test_action_metadata_declares_inputs_outputs_and_composite_runtime() -> None
     assert action["outputs"]["scan-status"]["value"] == "${{ steps.scan.outputs['scan-status'] }}"
     assert action["outputs"]["scan-reason"]["value"] == "${{ steps.scan.outputs['scan-reason'] }}"
     assert action["outputs"]["policy-failed"]["value"] == "${{ steps.scan.outputs['policy-failed'] }}"
+    for name in (
+        "assessment-severity", "critical-count", "high-count", "medium-count", "low-count",
+        "info-count", "badge-svg", "badge-json", "feedback-json",
+    ):
+        assert action["outputs"][name]["value"] == "${{ steps.scan.outputs['" + name + "'] }}"
 
 
 def test_action_defaults_leave_failure_thresholds_unset(tmp_path: Path) -> None:
@@ -59,10 +68,16 @@ def test_action_defaults_leave_failure_thresholds_unset(tmp_path: Path) -> None:
     assert inputs["min-score"]["default"] == ""
     assert inputs["max-findings"]["default"] == ""
     assert inputs["count-severity"]["default"] == "all"
+    assert inputs["fail-on-assessment"]["default"] == "none"
+    assert inputs["badge"]["default"] == "false"
+    assert inputs["badge-format"]["default"] == "summary"
+    assert inputs["badge-label"]["default"] == "SkillSpector"
 
     config = Config.from_env({"GITHUB_WORKSPACE": str(tmp_path)})
     assert config.fail_on == "none"
     assert config.min_score is None
+    assert config.fail_on_assessment == "none"
+    assert not config.badge
 
 
 def test_action_metadata_uploads_artifacts_and_sarif() -> None:

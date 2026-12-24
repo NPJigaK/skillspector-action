@@ -58,6 +58,9 @@ jobs:
         with:
           image: skillspector-action:test
           path: skillspector-ci/clean
+          badge: true
+          badge-label: Release ZIP
+          badge-format: count
           artifact-name: report-round-trip-${{ github.run_attempt }}-clean
 
       - name: Report findings without setting thresholds
@@ -67,6 +70,17 @@ jobs:
           image: skillspector-action:test
           path: tests/fixtures/unsafe-skill
           artifact-name: report-round-trip-${{ github.run_attempt }}-default
+
+      - name: Fail on the original assessment independently of finding severity
+        id: assessment_scan
+        uses: ./
+        continue-on-error: true
+        with:
+          image: skillspector-action:test
+          path: tests/fixtures/unsafe-skill
+          fail-on-assessment: high
+          badge: true
+          artifact-name: report-round-trip-${{ github.run_attempt }}-assessment
 
       - name: Scan a skill that fails policy
         id: policy_scan
@@ -115,6 +129,7 @@ jobs:
           image: skillspector-action:test
           path: skillspector-ci/empty
           on-empty: auto
+          badge: true
           artifact-name: report-round-trip-${{ github.run_attempt }}-empty
 
       - name: Interrupt a scan before report generation
@@ -125,6 +140,7 @@ jobs:
           image: skillspector-action:test
           path: skillspector-ci/clean
           baseline: ${{ runner.temp }}/skillspector-ci-malformed-baseline.json
+          badge: true
           artifact-name: report-round-trip-${{ github.run_attempt }}-interrupted
 
       - name: Download this attempt's report artifacts
@@ -139,6 +155,7 @@ jobs:
         env:
           CLEAN_SCAN: ${{ toJSON(steps.clean_scan) }}
           DEFAULT_SCAN: ${{ toJSON(steps.default_scan) }}
+          ASSESSMENT_SCAN: ${{ toJSON(steps.assessment_scan) }}
           POLICY_SCAN: ${{ toJSON(steps.policy_scan) }}
           COUNT_SCAN: ${{ toJSON(steps.count_scan) }}
           EMPTY_SCAN: ${{ toJSON(steps.empty_scan) }}
@@ -151,18 +168,20 @@ jobs:
           import hashlib
           import json
           import os
+          import xml.etree.ElementTree as ET
           from pathlib import Path
 
           reports = {"json": "results.json", "sarif": "results.sarif", "markdown": "summary.md"}
           cases = {
               "clean": "success", "default": "success",
-              "policy": "failure", "count": "failure", "empty": "failure", "interrupted": "failure",
+              "assessment": "failure", "policy": "failure", "count": "failure",
+              "empty": "failure", "interrupted": "failure",
           }
           scans = {case: json.loads(os.environ[f"{case.upper()}_SCAN"]) for case in cases}
           for case, outcome in cases.items():
               assert scans[case]["outcome"] == outcome, (case, scans[case]["outcome"])
           interrupted_outputs = scans["interrupted"]["outputs"]
-          assert not any(interrupted_outputs.values()), interrupted_outputs
+          assert {key for key, value in interrupted_outputs.items() if value} == {"badge-svg", "badge-json"}
 
           for mode, status in [("EMPTY_DEFAULT", "empty"), ("EMPTY_SKIP", "skipped")]:
               step = json.loads(os.environ[mode])
@@ -175,8 +194,25 @@ jobs:
           prefix = f"report-round-trip-{os.environ['GITHUB_RUN_ATTEMPT']}"
           download_dir = Path(os.environ["DOWNLOADED_REPORTS"])
           artifact_names = {entry.name for entry in download_dir.glob("*")}
-          report_cases = ("clean", "default", "policy", "count", "empty")
-          assert artifact_names == {f"{prefix}-{case}" for case in report_cases}, artifact_names
+          report_cases = ("clean", "default", "policy", "assessment", "count", "empty")
+          badge_cases = {"clean": "0 findings", "assessment": "fail · ", "empty": "not scanned", "interrupted": "scan error"}
+          expected = {f"{prefix}-{case}" for case in report_cases}
+          expected.update(f"{prefix}-{case}-badge" for case in badge_cases)
+          assert artifact_names == expected, artifact_names
+          for case, message in badge_cases.items():
+              badge = download_dir / f"{prefix}-{case}-badge"
+              assert {p.name for p in badge.iterdir()} == {"badge.json", "badge.svg"}
+              endpoint = json.loads((badge / "badge.json").read_text(encoding="utf-8"))
+              assert endpoint["message"].startswith(message), (case, endpoint)
+              assert endpoint["label"] == ("Release ZIP" if case == "clean" else "SkillSpector")
+              svg = ET.parse(badge / "badge.svg").getroot()
+              assert endpoint["message"] in svg.attrib["aria-label"]
+              for extension in ("svg", "json"):
+                  local = Path(scans[case]["outputs"][f"badge-{extension}"])
+                  copy = badge / f"badge.{extension}"
+                  assert local.stat().st_size == copy.stat().st_size
+                  with local.open("rb") as original, copy.open("rb") as downloaded:
+                      assert hashlib.file_digest(original, "sha256").digest() == hashlib.file_digest(downloaded, "sha256").digest()
 
           runner_temp = Path(os.environ["RUNNER_TEMP"]).resolve()
           report_parents = set()
@@ -213,6 +249,14 @@ jobs:
               assert summary["scan_reason"] == outputs["scan-reason"] == reason, case
               assert count == len(summary["findings"]) == int(outputs["findings-count"]), (case, count)
               assert outputs["risk-severity"] == summary["risk_severity"], case
+              assert outputs.get("assessment-severity", "") == (summary["assessment_severity"] or ""), case
+              feedback = json.loads(outputs["feedback-json"])
+              assert feedback["severity_counts"] == summary["severity_counts"], case
+              assert sum(summary["severity_counts"].values()) == count, case
+              for level, n in summary["severity_counts"].items():
+                  assert int(outputs[f"{level}-count"]) == n, (case, level)
+              if case not in badge_cases:
+                  assert not outputs.get("badge-svg") and not outputs.get("badge-json")
               assert float(outputs["risk-score"]) == summary["risk_score"], case
               failures = summary["policy"]["failures"]
               assert summary["policy"]["passed"] == (cases[case] == "success") == (not failures), case
@@ -226,6 +270,11 @@ jobs:
                   assert count > 0 and summary["risk_severity"] in {"high", "critical"}, count
               if case == "policy":
                   assert [failure["check"] for failure in failures] == ["fail-on"], failures
+              if case == "assessment":
+                  (failure,) = failures
+                  assert failure["check"] == "fail-on-assessment" and failure["limit"] == "high", failure
+                  assert failure["actual"] == outputs["assessment-severity"] in {"high", "critical"}
+                  assert failure["target"] == "tests/fixtures/unsafe-skill", failure
               if case == "count":
                   (failure,) = failures
                   assert failure["check"] == "max-findings", failure

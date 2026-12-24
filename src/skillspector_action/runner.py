@@ -6,18 +6,20 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
+from .badges import write_badges
 from .baseline import RepositoryBaseline
 from .config import Config
 from .discovery import discover_skill_targets, targets_for_changed_files
 from .gitdiff import changed_files_from_git, decode_changed_paths, fetch_ref
+from .policy import evaluate_policy, feedback_json, should_fail
 from .report_paths import ReportPaths
 from .report_validation import ScanReportError, validate_scan_reports
 from .reports import (
-    SEVERITY_RANK,
     extract_findings,
     findings_field,
     format_policy_failure,
@@ -25,8 +27,12 @@ from .reports import (
     merge_json_reports,
     merge_sarif_reports,
     normalize_severity,
+    original_assessment,
     render_markdown_summary,
+    summarize_assessments,
 )
+
+__all__ = ["ScanResult", "evaluate_policy", "run_action", "run_skillspector", "should_fail"]
 
 Scanner = Callable[[Path, Path, bool], "ScanResult"]
 
@@ -49,11 +55,14 @@ def run_action(config: Config, scanner: Scanner | None = None) -> int:
     scanner = scanner or run_skillspector
     config.output_dir.mkdir(parents=True, exist_ok=True)
     selection = _discover_targets(config)
-    workspace = config.workspace or Path.cwd()
-    baseline = RepositoryBaseline(config.baseline if selection.targets else None)
+    workspace = (config.workspace or Path.cwd()).absolute()
+    try:
+        baseline = RepositoryBaseline(config.baseline if selection.targets else None)
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        return _scan_error(config, f"Could not read SkillSpector baseline: {exc}")
 
     json_reports: list[dict[str, Any]] = []
-    scanner_assessments: list[str] = []
+    assessments: list[dict[str, Any]] = []
     sarif_reports: list[dict[str, Any]] = []
     sarif_paths: list[ReportPaths] = []
     active_findings: list[dict[str, Any]] = []
@@ -68,19 +77,18 @@ def run_action(config: Config, scanner: Scanner | None = None) -> int:
                 if scanner is not run_skillspector:
                     validate_scan_reports(result.json_report, result.sarif_report, target)
             except ScanReportError as exc:
-                print(exc, file=sys.stderr)
-                return 2
+                return _scan_error(config, str(exc))
             except subprocess.CalledProcessError as exc:
-                print(f"SkillSpector scan failed for {str(target)!r} (exit code {exc.returncode})", file=sys.stderr)
-                return 2
+                return _scan_error(config, f"SkillSpector scan failed for {str(target)!r} (exit code {exc.returncode})")
             except OSError as exc:
-                print(f"Could not run SkillSpector for {str(target)!r}: {exc}", file=sys.stderr)
-                return 2
+                return _scan_error(config, f"Could not run SkillSpector for {str(target)!r}: {exc}")
             paths = ReportPaths(workspace, target)
             report = dict(result.json_report)
-            # Baseline processing can rewrite the assessment in the v1 JSON report.
-            if assessment := report.get("risk_assessment", {}).get("severity"):
-                scanner_assessments.append(assessment)
+            # Keep the scanner's assessment independent of approved findings.
+            absolute = target.absolute()
+            root = workspace if absolute.is_relative_to(workspace) else config.path.absolute().parent
+            label = absolute.relative_to(root).as_posix() if absolute.is_relative_to(root) else target.name
+            assessments.append(original_assessment(label, report, result.sarif_report))
             findings = extract_findings(report)
             active: list[dict[str, Any]] = []
             for finding in findings:
@@ -100,6 +108,7 @@ def run_action(config: Config, scanner: Scanner | None = None) -> int:
         print(f"WARNING {warning}", file=sys.stderr)
 
     summary = merge_json_reports(json_reports, suppressed_findings=suppressed_findings, findings=active_findings)
+    summary.update(summarize_assessments(assessments))
     summary["scan_scope"] = selection.scope
     summary["scan_reason"] = selection.reason
     policy = evaluate_policy(
@@ -109,6 +118,7 @@ def run_action(config: Config, scanner: Scanner | None = None) -> int:
         max_findings=config.max_findings,
         count_severity=config.count_severity,
         on_empty=config.on_empty,
+        fail_on_assessment=config.fail_on_assessment,
     )
     summary["policy"] = policy
     if selection.targets:
@@ -119,7 +129,7 @@ def run_action(config: Config, scanner: Scanner | None = None) -> int:
     else:
         summary["scan_status"] = "empty"
     sarif = merge_sarif_reports(sarif_reports, paths=sarif_paths)
-    markdown = render_markdown_summary(summary, scanner_assessments=scanner_assessments)
+    markdown = render_markdown_summary(summary)
 
     json_path = config.output_dir / "results.json"
     sarif_path = config.output_dir / "results.sarif"
@@ -128,6 +138,7 @@ def run_action(config: Config, scanner: Scanner | None = None) -> int:
     sarif_path.write_text(json.dumps(sarif, indent=2, sort_keys=True), encoding="utf-8")
     markdown_path.write_text(markdown, encoding="utf-8")
 
+    _write_badge_outputs(config, summary)
     _write_outputs(summary, json_path, sarif_path, markdown_path)
     _append_step_summary(markdown)
 
@@ -163,58 +174,17 @@ def _read_scan_report(path: Path, target: Path) -> Any:
         raise ScanReportError(f"Could not read SkillSpector {label}: {exc}") from exc
 
 
-def evaluate_policy(
-    summary: dict[str, Any],
-    fail_on: str,
-    min_score: int | None,
-    max_findings: int | None = None,
-    count_severity: str = "all",
-    on_empty: str | None = None,
-) -> dict[str, Any]:
-    failures: list[dict[str, Any]] = []
-    # An explicit empty policy takes precedence over thresholds on a synthetic
-    # score of zero. Without it, v1 still evaluates min-score on empty scans.
-    if on_empty and summary.get("scanned_count") == 0:
-        skip = on_empty == "skip" or (on_empty == "auto" and summary.get("scan_scope") == "changed-only")
-        if not skip:
-            failures.append({"check": "on-empty", "actual": 0, "limit": 1})
-        return {"passed": skip, "failures": failures, "on_empty": on_empty}
-
-    score = int(summary.get("risk_score", 0) or 0)
-    severity = normalize_severity(summary.get("risk_severity"))
-
-    if fail_on != "none" and SEVERITY_RANK[severity] >= SEVERITY_RANK[fail_on]:
-        failures.append({"check": "fail-on", "actual": severity, "limit": fail_on})
-    if min_score is not None and score >= min_score:
-        failures.append({"check": "min-score", "actual": score, "limit": min_score})
-    if max_findings is not None:
-        findings = summary["findings"]
-        if count_severity == "all":
-            count = len(findings)
-        else:
-            minimum = SEVERITY_RANK[count_severity]
-            count = sum(SEVERITY_RANK[normalize_severity(finding["severity"])] >= minimum for finding in findings)
-        if count > max_findings:
-            failures.append(
-                {
-                    "check": "max-findings",
-                    "count_severity": count_severity,
-                    "actual": count,
-                    "limit": max_findings,
-                }
-            )
-    return {"passed": not failures, "failures": failures}
+def _scan_error(config: Config, message: str) -> int:
+    print(message, file=sys.stderr)
+    _write_badge_outputs(config, None)
+    return 2
 
 
-def should_fail(
-    summary: dict[str, Any],
-    fail_on: str,
-    min_score: int | None,
-    max_findings: int | None = None,
-    count_severity: str = "all",
-    on_empty: str | None = None,
-) -> bool:
-    return not evaluate_policy(summary, fail_on, min_score, max_findings, count_severity, on_empty)["passed"]
+def _write_badge_outputs(config: Config, summary: dict[str, Any] | None) -> None:
+    if not config.badge:
+        return
+    svg, endpoint = write_badges(config.output_dir, summary, label=config.badge_label, format=config.badge_format)
+    _append_outputs({"badge-svg": svg.as_posix(), "badge-json": endpoint.as_posix()})
 
 
 def _discover_targets(config: Config) -> ScanSelection:
@@ -372,9 +342,6 @@ def _finding_from_sarif_result(result: dict[str, Any]) -> dict[str, Any]:
 
 
 def _write_outputs(summary: dict[str, Any], json_path: Path, sarif_path: Path, markdown_path: Path) -> None:
-    output_path = os.environ.get("GITHUB_OUTPUT")
-    if not output_path:
-        return
     values = {
         "sarif": sarif_path.as_posix(),
         "json": json_path.as_posix(),
@@ -387,10 +354,19 @@ def _write_outputs(summary: dict[str, Any], json_path: Path, sarif_path: Path, m
         "scan-status": summary["scan_status"],
         "scan-reason": summary["scan_reason"],
         "policy-failed": str(not summary["policy"]["passed"]).lower(),
+        "assessment-severity": summary["assessment_severity"] or "",
+        "feedback-json": feedback_json(summary),
     }
+    values.update({f"{name}-count": str(count) for name, count in summary["severity_counts"].items()})
+    _append_outputs(values)
+
+
+def _append_outputs(values: dict[str, str]) -> None:
+    output_path = os.environ.get("GITHUB_OUTPUT")
+    if not output_path:
+        return
     with Path(output_path).open("a", encoding="utf-8") as output:
-        for key, value in values.items():
-            output.write(f"{key}={value}\n")
+        output.writelines(f"{key}={value}\n" for key, value in values.items())
 
 
 def _append_step_summary(markdown: str) -> None:

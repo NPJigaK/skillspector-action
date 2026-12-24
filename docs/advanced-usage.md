@@ -59,6 +59,24 @@ The [quick start](../README.md#quick-start) checks the `risk-severity` output wi
 
 The `risk-score` output is the highest score used for `min-score`. With multiple skills, the highest score, overall assessment and highest finding severity can come from different skills. The per-skill reports in `results.json` reflect baseline processing, which can change assessment fields.
 
+### Checking the original assessment
+
+Use this configuration to fail if any skill has a critical overall assessment, even when all its individual findings are below critical.
+
+```yaml
+with:
+  fail-on: none
+  fail-on-assessment: critical
+```
+
+The threshold uses each original `risk_assessment.severity` before the action applies baseline approvals. An approved finding may still contribute to this value. The action uses the scanner's reported level directly, independent of the risk score, finding severity and recommendation text. Set both severity thresholds to enforce both conditions.
+
+The `assessments` array in `results.json` records each target, original severity, incomplete flag and reported coverage. The highest available severity appears in `assessment_severity` and the `assessment-severity` output. The summary indicates how many skills reported a value when some are missing. Each failing assessment check identifies the target and threshold in `policy.failures`. See `policy.checks` for passing and failing comparisons.
+
+When enabled, the assessment check fails if a scanned skill lacks a usable assessment or the scanner reports incomplete analysis, even if the available rating is low. A missing severity or `none` is unavailable. With the default `fail-on-assessment: none`, these conditions alone do not change the exit code. A scan with no targets follows the [empty scan policy](#empty-scan-reports).
+
+The action flags explicit partial or incomplete analysis, a false completion flag, or coverage below 100%. The summary shows the lowest coverage across skills when every skill reports a percentage. Missing coverage stays unknown. An execution failure or invalid report stops the scan before the action publishes counts.
+
 ### Counting active findings
 
 [`max-findings`](../README.md#limit-the-number-of-findings) applies once across the selected skills. Each entry in the top-level `findings` array in `results.json` counts once, even if it has multiple occurrences. Baseline approvals and report-level severities from empty lists contribute zero. In [changed-only scans](#changed-only-scanning), a change to a supporting file selects the whole skill, including findings in unchanged files.
@@ -67,7 +85,27 @@ Use decimal digits (`0`–`9`) for the limit. A matching count equal to the limi
 
 The action trims surrounding whitespace and ignores case for severity names. Use the names in the [inputs table](../README.md#inputs) for thresholds. For both severity checks and counting, scanner labels `note`, `warning` and `error` rank alongside `info`, `low` and `medium`, respectively. With `count-severity: medium`, both `error` and `medium` count, along with `high` and `critical`.
 
+The five `severity_counts` values in `results.json` sum to `findings_count`. The summary, Action outputs, count check and badges all use these active counts. Accepted entries appear separately in `suppressed_count`. Missing count outputs after a scan error are unavailable. A reported zero on an empty selection means no skills were scanned.
+
 The `policy.passed` field in `results.json` is true when no enabled check failed. Each entry in `policy.failures` includes `check`, `actual` and `limit`. A `max-findings` failure also includes `count_severity`. The log and job summary show all violations, even if the same finding triggered more than one check.
+
+## Badge formats and states
+
+Set `badge: true` to generate a static SVG and a Shields endpoint JSON file from the same result. Both are saved in the scan's temporary directory. They are uploaded as `<artifact-name>-badge` alongside the separate report artifact. Setting `artifact-name: ''` disables both uploads and keeps local paths. Use a public label without secrets. The action normalizes whitespace and shortens the label to at most 32 characters and 36 display columns.
+
+| `badge-format` | Meaning | Example |
+| --- | --- | --- |
+| `summary` | Count at the highest active severity and total when different | `3 high · 30 total` |
+| `count` | Total active findings | `30 findings` |
+| `status` | Findings, accepted findings only, no findings or failure | `findings` |
+| `severity` | Highest active finding severity | `high` |
+| `score` | Highest effective risk score | `score 76` |
+| `policy` | Result of enabled checks or report-only mode | `report only` |
+| `coverage` | Lowest reported percentage, or unknown | `coverage 100%` |
+
+The summary uses green for no findings, blue for accepted findings only, amber for active findings and red for policy failure. A changed-only scan carries a `changed only` suffix. All formats prioritize neutral `not scanned`, `incomplete` and `scan error` states when a reliable result is unavailable. The policy output still reports a violation on an incomplete or empty run. Scanner failures can produce an error badge without reports. A failure before the scanner starts, such as an invalid input path, can leave both badge paths unavailable.
+
+Badge files contain only the public label and aggregate result. To publish them, follow the [GitHub Pages guide](publishing-badges.md). For private review, [PR comments](pr-comments.md) consume a separate aggregate without the original finding text or paths.
 
 ## Report paths
 

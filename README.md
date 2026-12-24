@@ -39,7 +39,7 @@ jobs:
 
 This example sets `fail-on: critical` explicitly. A skill with only high findings can still pass even if SkillSpector [rates the skill critical overall](#how-thresholds-work). Use `fail-on: high` to fail on both high and critical findings.
 
-For report-only scans, use the v1 defaults (`fail-on: none` with `min-score` and `max-findings` unset). Scan errors and invalid reports still fail the job.
+For report-only scans, keep the v1 defaults of `fail-on: none` and `fail-on-assessment: none` and leave the other thresholds unset. Scan errors and invalid reports still fail the job.
 
 Open the workflow run in **Actions** to review the job summary. Download the `skillspector-results` artifact for `results.json`, `results.sarif`, and `summary.md`.
 
@@ -55,17 +55,18 @@ Open the workflow run in **Actions** to review the job summary. Download the `sk
 
 ### How thresholds work
 
-SkillSpector gives each skill an **overall assessment**. Each finding also has its own **severity**. The action checks `risk-severity` for `fail-on`, `risk-score` for `min-score` and the number of matching findings for `max-findings`. The step fails if any enabled check fails.
+SkillSpector gives each skill an **overall assessment**. Each finding also has its own **severity**. Use `fail-on-assessment` for the original assessment and `fail-on` for the effective finding severity. You can also check the risk score with `min-score` and the number of matching findings with `max-findings`. The step fails if any enabled check fails.
 
 For example, SkillSpector rates a skill **CRITICAL** overall. Its highest active finding is **HIGH**. The action outputs `risk-severity: high` and `risk-score: 90`.
 
 | Settings | Result for this skill |
 | --- | --- |
 | `fail-on: critical` | Passes. No finding is critical. |
+| `fail-on-assessment: critical` | Fails. The original assessment is critical. |
 | `fail-on: high` | Fails. A high finding meets the threshold. |
 | `fail-on: critical` and `min-score: 90` | Fails. The score reaches the threshold. |
 
-Completed scans still upload reports when a check fails. The [job summary](docs/advanced-usage.md#reading-the-scan-summary) shows each failed check with its actual value and limit.
+Completed scans still upload reports when a check fails. The [job summary](docs/advanced-usage.md#reading-the-scan-summary) shows the active counts and the actual value and limit for each check. Approvals can remove active findings while the [original assessment](docs/advanced-usage.md#checking-the-original-assessment) stays critical.
 
 ### Limit the number of findings
 
@@ -140,9 +141,13 @@ For untrusted pull requests, use `pull_request` and avoid `pull_request_target`.
 | `changed-only` | `false` | On pull requests, scan only changed skill directories. |
 | `on-empty` | empty | Choose [how to handle zero matching skills](#handle-scans-with-no-matching-skills) with `auto`, `fail` or `skip`. |
 | `fail-on` | `none` | Fail at or above `low`, `medium`, `high` or `critical`. Use `none` to disable only the [severity check](#how-thresholds-work). |
+| `fail-on-assessment` | `none` | Check the original overall assessment against `low`, `medium`, `high` or `critical`. Enabling this check also fails on missing assessments or incomplete scans. |
 | `min-score` | empty | Fail when the highest risk score reaches or exceeds this integer. |
 | `max-findings` | empty | Fail when the [matching count](#limit-the-number-of-findings) exceeds this nonnegative integer. Leave empty for no limit. |
 | `count-severity` | `all` | Count all active findings or those at or above `info`, `low`, `medium`, `high` or `critical`. Only affects `max-findings`. |
+| `badge` | `false` | Generate [SVG and JSON result badges](#result-badges) locally. |
+| `badge-format` | `summary` | Choose `summary`, `count`, `status`, `severity`, `score`, `policy` or `coverage`. |
+| `badge-label` | `SkillSpector` | Public label for the badge. Use distinct labels for different scan targets. |
 | `upload-sarif` | `false` | Upload the SARIF report to GitHub Code Scanning. |
 | `exclude` | empty | [Glob patterns](docs/advanced-usage.md#exclude-patterns) to skip, separated by commas or newlines. |
 | `baseline` | empty | Path to a [JSON baseline](docs/advanced-usage.md#baseline) of reviewed findings to suppress. |
@@ -162,14 +167,39 @@ Add `id: scan` to the SkillSpector step to use its outputs in later steps of the
 | `markdown` | Path to the Markdown summary. |
 | `risk-score` | Highest risk score across scanned skills. |
 | `risk-severity` | Severity used by `fail-on`, normally the [highest active finding severity](docs/advanced-usage.md#reading-the-scan-summary). |
+| `assessment-severity` | Highest overall assessment the scanner reported before approvals. Empty when no assessment was reported. |
 | `findings-count` | All active findings after suppressions, regardless of `count-severity`. |
+| `critical-count` | Active critical findings. |
+| `high-count` | Active high findings. |
+| `medium-count` | Active medium findings, including `error`. |
+| `low-count` | Active low findings, including `warning`. |
+| `info-count` | Active informational findings, including `note`. |
 | `scanned-count` | Number of skill targets scanned. |
 | `scan-scope` | Effective scope, either `full` (including fallbacks) or `changed-only`. |
 | `scan-status` | `completed` for one or more scanned skills, `skipped` for an explicit skip, or `empty` for other zero-target runs. |
 | `scan-reason` | [Reason for the selection](docs/advanced-usage.md#empty-scan-reports), including a fallback to a full scan. |
 | `policy-failed` | `true` if any policy check failed, otherwise `false`. A completed scan can fail policy. |
+| `badge-svg` | Path to the static SVG when badge generation is enabled. |
+| `badge-json` | Path to the Shields endpoint JSON when badge generation is enabled. |
+| `feedback-json` | Compact JSON string with counts, coverage and policy results for [optional PR comments](docs/pr-comments.md). |
 
 Each scan writes reports to a separate temporary directory. If you run multiple scans in one workflow, give each a distinct `artifact-name`.
+
+To read a count even when policy fails, add this step after the scan. The value `0` is a real count. A missing output can mean the scan failed to produce reports.
+
+```yaml
+- name: Report high findings
+  if: always()
+  env:
+    HIGH: ${{ steps.scan.outputs.high-count }}
+    STATUS: ${{ steps.scan.outputs.scan-status }}
+  run: |
+    if [[ "$STATUS" == completed && -n "$HIGH" ]]; then
+      echo "Active high findings: $HIGH"
+    else
+      echo "No completed scan result"
+    fi
+```
 
 ## Status badge
 
@@ -182,6 +212,30 @@ Add this badge to your README and replace `OWNER`, `REPO`, `main`, and `skillspe
 The badge shows the status of the whole workflow. With the quick start, a critical finding or a scan error fails the job. A `passing` badge can still mean there were lower-severity findings or zero skills scanned. It is not a security certification.
 
 If a full scan must cover at least one skill, [set `on-empty: auto`](#handle-scans-with-no-matching-skills). Use `on-empty: fail` to require a match on changed-only pull request scans too.
+
+## Result badges
+
+To show what a scan found, enable badge generation. These examples use sample data.
+
+![No findings](docs/badges/clean.svg) ![Three high findings out of thirty](docs/badges/findings.svg) ![Policy failure](docs/badges/failure.svg) ![Incomplete scan](docs/badges/incomplete.svg)
+
+```yaml
+- uses: NPJigaK/skillspector-action@v1
+  with:
+    path: dist/skills
+    fail-on: critical
+    on-empty: auto
+    badge: true
+    badge-format: summary
+    badge-label: SkillSpector ZIP
+```
+
+The action generates `badge.svg` and `badge.json` locally and uploads a separate `skillspector-results-badge` artifact. No publishing credentials are needed. See [badge formats and states](docs/advanced-usage.md#badge-formats-and-states).
+
+- [Publish repository and release archive badges](docs/publishing-badges.md) from trusted full scans on GitHub Pages.
+- [Post one updatable PR comment per scope](docs/pr-comments.md) with counts, coverage, policy reasons and a link to the run.
+
+Both publishing workflows are optional. The default scan needs only read access.
 
 ## Version and update policy
 
