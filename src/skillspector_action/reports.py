@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Sequence
 from copy import deepcopy
-from typing import Any, Iterable, Sequence
+from typing import Any
 
 from .report_paths import ReportPaths
+
+SEVERITIES = ("critical", "high", "medium", "low", "info")
+SEVERITY_ALIASES = {"note": "info", "warning": "low", "error": "medium"}
 
 SEVERITY_RANK = {
     "none": 0,
@@ -33,6 +37,59 @@ def normalize_severity(severity: Any) -> str:
     return normalized if normalized in SEVERITY_RANK else "none"
 
 
+def canonical_severity(value: Any) -> str:
+    severity = normalize_severity(value)
+    return SEVERITY_ALIASES.get(severity, severity)
+
+
+def severity_counts(findings: Iterable[dict[str, Any]]) -> dict[str, int]:
+    counts = dict.fromkeys(SEVERITIES, 0)
+    for finding in findings:
+        # Report validation rejects unknown levels and "none" for findings.
+        counts[canonical_severity(finding["severity"])] += 1
+    return counts
+
+
+def original_assessment(target: str, report: dict[str, Any], sarif: dict[str, Any]) -> dict[str, Any]:
+    """Capture each skill's assessment before baseline processing can rewrite it."""
+    severity = canonical_severity(report.get("risk_assessment", {}).get("severity"))
+    sources = [report.get("analysis_completeness", {})]
+    sources.extend(
+        invocation.get("properties", {}).get("analysisCompleteness", {})
+        for run in sarif["runs"]
+        for invocation in run.get("invocations", [])
+    )
+    percentages = []
+    incomplete = False
+    for source in sources:
+        percent = source.get("coverage_percent", source.get("coveragePercent"))
+        if type(percent) in (int, float) and 0 <= percent <= 100:
+            percentages.append(percent)
+            incomplete |= percent < 100
+        incomplete |= source.get("is_complete", source.get("isComplete")) is False
+        incomplete |= str(source.get("status", "")).lower() in {"partial", "incomplete"}
+    return {
+        "target": target,
+        "severity": severity if severity != "none" else None,
+        "incomplete": incomplete,
+        "coverage_percent": min(percentages, default=None),
+    }
+
+
+def summarize_assessments(assessments: list[dict[str, Any]]) -> dict[str, Any]:
+    reported = [item["severity"] for item in assessments if item["severity"]]
+    percentages = [item["coverage_percent"] for item in assessments if item["coverage_percent"] is not None]
+    return {
+        "assessments": assessments,
+        "assessment_severity": highest_severity(reported) if reported else None,
+        "coverage": {
+            "incomplete_count": sum(item["incomplete"] for item in assessments),
+            "reported_count": len(percentages),
+            "percent": min(percentages) if percentages and len(percentages) == len(assessments) else None,
+        },
+    }
+
+
 def merge_json_reports(
     reports: list[dict[str, Any]],
     suppressed_findings: list[dict[str, Any]] | None = None,
@@ -52,6 +109,7 @@ def merge_json_reports(
         "generated_by": "skillspector-action",
         "scanned_count": len(reports),
         "findings_count": len(findings),
+        "severity_counts": severity_counts(findings),
         "suppressed_count": len(suppressed),
         "risk_score": max(scores, default=0),
         "risk_severity": severity,
@@ -98,6 +156,10 @@ def merge_sarif_reports(
 
 
 def format_policy_failure(failure: dict[str, Any]) -> str:
+    return _format_check(failure, passed=False)
+
+
+def _format_check(failure: dict[str, Any], *, passed: bool) -> str:
     check = failure["check"]
     actual = failure["actual"]
     limit = failure["limit"]
@@ -106,8 +168,16 @@ def format_policy_failure(failure: dict[str, Any]) -> str:
     if check == "max-findings":
         severity = failure["count_severity"]
         scope = "all" if severity == "all" else f"{severity} and above"
-        return f"`{check}` ({scope}): {actual} > {limit}"
-    return f"`{check}`: {actual} >= {limit}"
+        return f"`{check}` ({scope}): {actual} {'<=' if passed else '>'} {limit}"
+    if check == "fail-on-assessment":
+        target = _markdown_path(failure["target"])
+        if actual == "missing":
+            return f"`{check}` for {target} requires an assessment. None was reported (threshold {limit})."
+        if actual == "incomplete":
+            observed = failure["assessment"] or "not reported"
+            return f"`{check}` for {target} requires a complete scan (assessment {observed}, threshold {limit})."
+        return f"`{check}` for {target}: {actual} {'<' if passed else '>='} {limit}"
+    return f"`{check}`: {actual} {'<' if passed else '>='} {limit}"
 
 
 def _empty_scan_message(summary: dict[str, Any]) -> str:
@@ -132,6 +202,8 @@ def render_markdown_summary(summary: dict[str, Any], *, scanner_assessments: Seq
     findings = summary.get("findings", [])
     finding_severity = highest_severity(finding.get("severity", "none") for finding in findings)
     policy_severity = summary.get("risk_severity", "none")
+    if "assessments" in summary:
+        scanner_assessments = [item["severity"] for item in summary["assessments"] if item["severity"]]
     assessment = highest_severity(scanner_assessments) if scanner_assessments else "not reported"
     scanned = summary.get("scanned_count", 0)
     if 0 < len(scanner_assessments) < scanned:
@@ -157,10 +229,25 @@ def render_markdown_summary(summary: dict[str, Any], *, scanner_assessments: Seq
         )
         if policy_severity != finding_severity:
             lines.append(f"- Severity used for `fail-on`: {policy_severity}")
+        if coverage := summary.get("coverage"):
+            percent = coverage["percent"]
+            if coverage["incomplete_count"]:
+                lines.append(f"- **Incomplete scan** for {coverage['incomplete_count']} of {scanned} skills.")
+            if percent is None:
+                lines.append(f"- Coverage reported for {coverage['reported_count']} of {scanned} skills.")
+            else:
+                lines.append(f"- Minimum reported coverage: {percent:g}%")
+        if counts := summary.get("severity_counts"):
+            lines.append("- Active findings: " + " · ".join(f"{counts[level]} {level}" for level in SEVERITIES))
     lines.append("")
-    if failures := summary.get("policy", {}).get("failures"):
-        lines.extend(["## Policy failures", ""])
-        lines.extend(f"- {format_policy_failure(failure)}" for failure in failures)
+    policy = summary.get("policy", {})
+    if scanned and policy.get("mode") == "report-only":
+        lines.extend(["**Report only.** No finding, assessment or score thresholds were enabled.", ""])
+    if checks := policy.get("checks"):
+        lines.extend(["## Policy checks", ""])
+        for check in checks:
+            result = "Pass" if check["passed"] else "Fail"
+            lines.append(f"- **{result}** {_format_check(check, passed=check['passed'])}")
         lines.append("")
     if findings:
         lines.extend(["## Findings", ""])

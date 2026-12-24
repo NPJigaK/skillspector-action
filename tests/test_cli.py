@@ -236,14 +236,13 @@ def test_changed_skills_share_one_count_limit_after_baseline(tmp_path: Path, mon
     assert results["suppressed_count"] == 1
     assert results["findings_count"] == len(results["findings"]) == 5
     assert "findings-count=5" in github_output.read_text(encoding="utf-8").splitlines()
-    assert results["policy"] == {
-        "passed": False,
-        "failures": [
-            {"check": "fail-on", "actual": "critical", "limit": "critical"},
-            {"check": "min-score", "actual": 62, "limit": 62},
-            {"check": "max-findings", "count_severity": "high", "actual": 3, "limit": 2},
-        ],
-    }
+    assert results["severity_counts"] == {"critical": 1, "high": 2, "medium": 2, "low": 0, "info": 0}
+    assert results["policy"]["passed"] is False
+    assert results["policy"]["failures"] == [
+        {"check": "fail-on", "actual": "critical", "limit": "critical"},
+        {"check": "min-score", "actual": 62, "limit": 62},
+        {"check": "max-findings", "count_severity": "high", "actual": 3, "limit": 2},
+    ]
     assert (output_dir / "results.sarif").is_file()
     markdown = (output_dir / "summary.md").read_text(encoding="utf-8")
     assert step_summary.read_text(encoding="utf-8").strip() == markdown.strip()

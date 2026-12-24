@@ -24,6 +24,10 @@ inputs:
     description: Fail when risk-severity reaches the selected threshold (low, medium, high, or critical). Set none to disable this check.
     required: false
     default: "none"
+  fail-on-assessment:
+    description: Fail on the original overall assessment at or above low, medium, high, or critical. Also fails on missing assessments or incomplete scans when enabled.
+    required: false
+    default: "none"
   min-score:
     description: Optional numeric risk score threshold that fails the action.
     required: false
@@ -36,6 +40,18 @@ inputs:
     description: Count all findings or only those at or above info, low, medium, high, or critical. Applies only when max-findings is set.
     required: false
     default: "all"
+  badge:
+    description: Generate a static SVG badge and Shields endpoint JSON without publishing them.
+    required: false
+    default: "false"
+  badge-format:
+    description: Select summary, count, status, severity, score, policy, or coverage.
+    required: false
+    default: "summary"
+  badge-label:
+    description: Short public label on the badge.
+    required: false
+    default: SkillSpector
   upload-sarif:
     description: Upload the generated SARIF report to GitHub Code Scanning.
     required: false
@@ -77,6 +93,24 @@ outputs:
   risk-severity:
     description: Severity used by fail-on, normally the highest active finding severity.
     value: ${{ steps.scan.outputs['risk-severity'] }}
+  assessment-severity:
+    description: Highest overall assessment reported before approvals, empty if unavailable.
+    value: ${{ steps.scan.outputs['assessment-severity'] }}
+  critical-count:
+    description: Active critical findings after baseline suppression.
+    value: ${{ steps.scan.outputs['critical-count'] }}
+  high-count:
+    description: Active high findings after baseline suppression.
+    value: ${{ steps.scan.outputs['high-count'] }}
+  medium-count:
+    description: Active medium findings after baseline suppression.
+    value: ${{ steps.scan.outputs['medium-count'] }}
+  low-count:
+    description: Active low findings after baseline suppression.
+    value: ${{ steps.scan.outputs['low-count'] }}
+  info-count:
+    description: Active info findings after baseline suppression.
+    value: ${{ steps.scan.outputs['info-count'] }}
   findings-count:
     description: All active findings after suppressions, regardless of count-severity.
     value: ${{ steps.scan.outputs['findings-count'] }}
@@ -95,6 +129,15 @@ outputs:
   policy-failed:
     description: String true if any policy check failed, false otherwise.
     value: ${{ steps.scan.outputs['policy-failed'] }}
+  badge-svg:
+    description: Path to the generated SVG badge when enabled.
+    value: ${{ steps.scan.outputs['badge-svg'] }}
+  badge-json:
+    description: Path to the Shields endpoint JSON badge when enabled.
+    value: ${{ steps.scan.outputs['badge-json'] }}
+  feedback-json:
+    description: Aggregate scan and policy values for optional PR feedback, without paths or raw findings.
+    value: ${{ steps.scan.outputs['feedback-json'] }}
 
 runs:
   using: composite
@@ -109,9 +152,13 @@ runs:
         SKILLSPECTOR_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         SKILLSPECTOR_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_FAIL_ON_ASSESSMENT: ${{ inputs.fail-on-assessment }}
         INPUT_MIN_SCORE: ${{ inputs.min-score }}
         INPUT_MAX_FINDINGS: ${{ inputs.max-findings }}
         INPUT_COUNT_SEVERITY: ${{ inputs.count-severity }}
+        INPUT_BADGE: ${{ inputs.badge }}
+        INPUT_BADGE_FORMAT: ${{ inputs.badge-format }}
+        INPUT_BADGE_LABEL: ${{ inputs.badge-label }}
         INPUT_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
         INPUT_EXCLUDE: ${{ inputs.exclude }}
         INPUT_BASELINE: ${{ inputs.baseline }}
@@ -133,6 +180,18 @@ runs:
           ${{ steps.scan.outputs.json }}
           ${{ steps.scan.outputs.sarif }}
           ${{ steps.scan.outputs.markdown }}
+        if-no-files-found: error
+
+    - name: Upload SkillSpector badge
+      if: >-
+        ${{ always() && inputs.artifact-name != '' &&
+        steps.scan.outputs['badge-svg'] != '' && steps.scan.outputs['badge-json'] != '' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.artifact-name }}-badge
+        path: |
+          ${{ steps.scan.outputs['badge-svg'] }}
+          ${{ steps.scan.outputs['badge-json'] }}
         if-no-files-found: error
 
     - name: Upload SkillSpector SARIF

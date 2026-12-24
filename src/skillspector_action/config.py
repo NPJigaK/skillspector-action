@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import os
 import stat
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Mapping
+
+from .badges import BADGE_FORMATS
 
 
 class ConfigError(ValueError):
@@ -33,14 +35,20 @@ class Config:
     count_severity: str = "all"
     on_empty: str | None = None
     changed_only_fallback: bool = False
+    fail_on_assessment: str = "none"
+    badge: bool = False
+    badge_format: str = "summary"
+    badge_label: str = "SkillSpector"
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] | None = None, workspace: Path | None = None) -> "Config":
+    def from_env(cls, env: Mapping[str, str] | None = None, workspace: Path | None = None) -> Config:
         source = env or os.environ
         workspace_path = Path(workspace or source.get("GITHUB_WORKSPACE", ".")).resolve()
-        fail_on = source.get("INPUT_FAIL_ON", "none").strip().lower() or "none"
-        if fail_on not in {"none", "low", "medium", "high", "critical"}:
-            raise ConfigError("INPUT_FAIL_ON must be one of: none, low, medium, high, critical")
+        fail_on = _threshold(source, "INPUT_FAIL_ON")
+        fail_on_assessment = _threshold(source, "INPUT_FAIL_ON_ASSESSMENT")
+        badge_format = source.get("INPUT_BADGE_FORMAT", "").strip().lower() or "summary"
+        if badge_format not in BADGE_FORMATS:
+            raise ConfigError(f"INPUT_BADGE_FORMAT must be one of: {', '.join(sorted(BADGE_FORMATS))}")
 
         max_findings = _parse_max_findings(source.get("INPUT_MAX_FINDINGS", ""))
         count_severity = source.get("INPUT_COUNT_SEVERITY", "").strip().lower() or "all"
@@ -73,6 +81,10 @@ class Config:
             count_severity=count_severity,
             on_empty=on_empty,
             changed_only_fallback=_parse_bool(source.get("SKILLSPECTOR_CHANGED_ONLY_FALLBACK", "false")),
+            fail_on_assessment=fail_on_assessment,
+            badge=_parse_bool(source.get("INPUT_BADGE", "false")),
+            badge_format=badge_format,
+            badge_label=source.get("INPUT_BADGE_LABEL", "SkillSpector"),
         )
 
     def validate_scan_path(self) -> None:
@@ -101,6 +113,13 @@ class Config:
 def _resolve_under_workspace(value: str, workspace: Path) -> Path:
     path = Path(value or ".")
     return path if path.is_absolute() else workspace / path
+
+
+def _threshold(source: Mapping[str, str], key: str) -> str:
+    value = source.get(key, "").strip().lower() or "none"
+    if value not in {"none", "low", "medium", "high", "critical"}:
+        raise ConfigError(f"{key} must be one of: none, low, medium, high, critical")
+    return value
 
 
 def _parse_bool(value: str) -> bool:

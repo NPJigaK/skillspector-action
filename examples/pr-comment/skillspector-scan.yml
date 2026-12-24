@@ -1,0 +1,35 @@
+name: SkillSpector PR scan
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: NPJigaK/skillspector-action@v1
+        id: scan
+        with:
+          changed-only: "true"
+          on-empty: auto
+          fail-on: high
+      - name: Save aggregate for the publisher
+        if: always()
+        env:
+          FEEDBACK: ${{ steps.scan.outputs.feedback-json }}
+        run: printf '%s' "$FEEDBACK" > "$RUNNER_TEMP/feedback.json"
+      - name: Upload aggregate for this attempt
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: skillspector-feedback-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/feedback.json
+          if-no-files-found: error
+          retention-days: 1
