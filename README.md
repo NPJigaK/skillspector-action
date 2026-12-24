@@ -43,6 +43,7 @@ By default, the action reports findings without failing CI (`fail-on: none` and 
 
 | Repository | What to look for |
 | --- | --- |
+| [deadlock-uradori](https://github.com/NPJigaK/deadlock-uradori) | The [scan workflow](https://github.com/NPJigaK/deadlock-uradori/blob/main/.github/workflows/skillspector.yml) uses `path` to scan a single skill and fails the job if `scanned-count` is missing or zero. |
 | [jq-cli-skill](https://github.com/NPJigaK/jq-cli-skill) | The [scan workflow](https://github.com/NPJigaK/jq-cli-skill/blob/main/.github/workflows/skillspector.yml) enables `changed-only` on pull requests, schedules weekly full scans, and uploads SARIF to GitHub Code Scanning. |
 | [minecraft-modeling-skill](https://github.com/NPJigaK/minecraft-modeling-skill) | The [installation job](https://github.com/NPJigaK/minecraft-modeling-skill/blob/main/.github/workflows/skillspector.yml) builds and extracts the ZIP, then scans the files users install. A [Python script](https://github.com/NPJigaK/minecraft-modeling-skill/blob/main/scripts/check_scan.py) checks the JSON report against the project's installation criteria. |
 
