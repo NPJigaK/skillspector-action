@@ -18,6 +18,7 @@ def _set_scan_inputs(monkeypatch, workspace: Path, path: str, changed_only: bool
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request" if changed_only else "push")
     monkeypatch.setenv("INPUT_FAIL_ON", "high")
     monkeypatch.setenv("INPUT_MIN_SCORE", "")
+    monkeypatch.setenv("INPUT_ON_EMPTY", "skip")
     monkeypatch.setenv("INPUT_LLM", "false")
     monkeypatch.setenv("GITHUB_OUTPUT", str(workspace / "github-output.txt"))
 
@@ -147,7 +148,7 @@ def test_valid_path_selects_a_skill(tmp_path: Path, monkeypatch, changed_only: b
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the composite runs its Docker wrapper on Linux")
-@pytest.mark.parametrize("kind", ["missing", "unsupported-file", "directory", "manifest"])
+@pytest.mark.parametrize("kind", ["missing", "unsupported-file", "directory", "manifest", "unreadable", "unsearchable"])
 @pytest.mark.parametrize("temp_variable", ["RUNNER_TEMP", "TMPDIR"])
 def test_wrapper_checks_the_path_before_creating_the_output_mount(
     tmp_path: Path, kind: str, temp_variable: str
@@ -173,19 +174,29 @@ def test_wrapper_checks_the_path_before_creating_the_output_mount(
         manifest = workspace / "SKILL.md"
         manifest.write_text("# Skill\n", encoding="utf-8")
         input_path = str(manifest)
+    elif kind in {"unreadable", "unsearchable"}:
+        if os.geteuid() == 0:
+            pytest.skip("requires a non-root POSIX user")
+        old_output.mkdir()
+        old_output.chmod(0o100 if kind == "unreadable" else 0o400)
     env = {
         **os.environ,
         "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
         "DOCKER_MARKER": str(marker),
         "GITHUB_WORKSPACE": str(workspace),
         "INPUT_PATH": input_path,
+        "INPUT_ON_EMPTY": "skip",
         "RUNNER_TEMP": "",
         temp_variable: str(output_root),
         "INPUT_LLM": "false",
     }
     wrapper = Path(__file__).resolve().parents[1] / "scripts" / "run-action.sh"
 
-    result = subprocess.run(["bash", str(wrapper)], cwd=workspace, env=env, capture_output=True, text=True)
+    try:
+        result = subprocess.run(["bash", str(wrapper)], cwd=workspace, env=env, capture_output=True, text=True)
+    finally:
+        if kind in {"unreadable", "unsearchable"}:
+            old_output.chmod(0o700)
 
     if kind in {"directory", "manifest"}:
         assert result.returncode == 0, result.stderr
@@ -202,6 +213,8 @@ def test_wrapper_checks_the_path_before_creating_the_output_mount(
     if kind == "unsupported-file":
         assert "must be a directory or a SKILL.md file" in result.stderr
         assert old_output.read_text(encoding="utf-8") == "caller file\n"
+    elif kind in {"unreadable", "unsearchable"}:
+        assert "Cannot read scan path" in result.stderr
     else:
         assert "Check that it exists" in result.stderr
         assert not old_output.exists()

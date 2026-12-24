@@ -38,7 +38,7 @@ jobs:
 
       - name: Prepare artifact test inputs
         run: |
-          mkdir -p skillspector-results skillspector-ci/clean
+          mkdir -p skillspector-results skillspector-ci/clean skillspector-ci/empty
           printf '%s\n' 'Unrelated workspace file.' > skillspector-results/unrelated.txt
           printf '%s\n' '{"version": 1,' > "$RUNNER_TEMP/skillspector-ci-malformed-baseline.json"
           cat > skillspector-ci/clean/SKILL.md <<'SKILL'
@@ -89,6 +89,34 @@ jobs:
           count-severity: high
           artifact-name: report-round-trip-${{ github.run_attempt }}-count
 
+      - name: Keep the v1 default for an empty scan
+        id: empty_default
+        uses: ./
+        with:
+          image: skillspector-action:test
+          path: skillspector-ci/empty
+          artifact-name: ""
+
+      - name: Skip an empty scan even with a zero score threshold
+        id: empty_skip
+        uses: ./
+        with:
+          image: skillspector-action:test
+          path: skillspector-ci/empty
+          on-empty: skip
+          min-score: "0"
+          artifact-name: ""
+
+      - name: Fail an empty full scan and retain reports
+        id: empty_scan
+        uses: ./
+        continue-on-error: true
+        with:
+          image: skillspector-action:test
+          path: skillspector-ci/empty
+          on-empty: auto
+          artifact-name: report-round-trip-${{ github.run_attempt }}-empty
+
       - name: Interrupt a scan before report generation
         id: interrupted_scan
         uses: ./
@@ -113,6 +141,9 @@ jobs:
           DEFAULT_SCAN: ${{ toJSON(steps.default_scan) }}
           POLICY_SCAN: ${{ toJSON(steps.policy_scan) }}
           COUNT_SCAN: ${{ toJSON(steps.count_scan) }}
+          EMPTY_SCAN: ${{ toJSON(steps.empty_scan) }}
+          EMPTY_DEFAULT: ${{ toJSON(steps.empty_default) }}
+          EMPTY_SKIP: ${{ toJSON(steps.empty_skip) }}
           INTERRUPTED_SCAN: ${{ toJSON(steps.interrupted_scan) }}
           DOWNLOADED_REPORTS: ${{ steps.report_artifacts.outputs.download-path }}
         run: |
@@ -125,18 +156,26 @@ jobs:
           reports = {"json": "results.json", "sarif": "results.sarif", "markdown": "summary.md"}
           cases = {
               "clean": "success", "default": "success",
-              "policy": "failure", "count": "failure", "interrupted": "failure",
+              "policy": "failure", "count": "failure", "empty": "failure", "interrupted": "failure",
           }
           scans = {case: json.loads(os.environ[f"{case.upper()}_SCAN"]) for case in cases}
           for case, outcome in cases.items():
               assert scans[case]["outcome"] == outcome, (case, scans[case]["outcome"])
           interrupted_outputs = scans["interrupted"]["outputs"]
-          assert not any(interrupted_outputs.get(key) for key in reports), interrupted_outputs
+          assert not any(interrupted_outputs.values()), interrupted_outputs
+
+          for mode, status in [("EMPTY_DEFAULT", "empty"), ("EMPTY_SKIP", "skipped")]:
+              step = json.loads(os.environ[mode])
+              assert step["outcome"] == "success", step
+              outputs = step["outputs"]
+              assert outputs["scan-status"] == status and outputs["policy-failed"] == "false", outputs
+              assert outputs["scanned-count"] == "0" and outputs["scan-scope"] == "full", outputs
+              assert outputs["scan-reason"] == "no-matching-skills", outputs
 
           prefix = f"report-round-trip-{os.environ['GITHUB_RUN_ATTEMPT']}"
           download_dir = Path(os.environ["DOWNLOADED_REPORTS"])
           artifact_names = {entry.name for entry in download_dir.glob("*")}
-          report_cases = ("clean", "default", "policy", "count")
+          report_cases = ("clean", "default", "policy", "count", "empty")
           assert artifact_names == {f"{prefix}-{case}" for case in report_cases}, artifact_names
 
           runner_temp = Path(os.environ["RUNNER_TEMP"]).resolve()
@@ -166,13 +205,22 @@ jobs:
 
               summary = json.loads((artifact / reports["json"]).read_text(encoding="utf-8"))
               count = summary["findings_count"]
-              assert summary["scanned_count"] == int(outputs["scanned-count"]) == 1, (case, summary["scanned_count"])
+              empty = case == "empty"
+              assert summary["scanned_count"] == int(outputs["scanned-count"]) == (0 if empty else 1), case
+              assert summary["scan_scope"] == outputs["scan-scope"] == "full", case
+              assert summary["scan_status"] == outputs["scan-status"] == ("empty" if empty else "completed"), case
+              reason = "no-matching-skills" if empty else "skills-scanned"
+              assert summary["scan_reason"] == outputs["scan-reason"] == reason, case
               assert count == len(summary["findings"]) == int(outputs["findings-count"]), (case, count)
               assert outputs["risk-severity"] == summary["risk_severity"], case
               assert float(outputs["risk-score"]) == summary["risk_score"], case
               failures = summary["policy"]["failures"]
               assert summary["policy"]["passed"] == (cases[case] == "success") == (not failures), case
-              if case == "clean":
+              assert outputs["policy-failed"] == str(bool(failures)).lower(), case
+              if empty:
+                  assert [failure["check"] for failure in failures] == ["on-empty"], failures
+                  assert "No skills were scanned" in (artifact / reports["markdown"]).read_text(encoding="utf-8")
+              if case in {"clean", "empty"}:
                   assert count == 0, count
               else:
                   assert count > 0 and summary["risk_severity"] in {"high", "critical"}, count

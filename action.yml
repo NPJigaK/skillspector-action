@@ -14,6 +14,12 @@ inputs:
     description: Scan only changed skill directories on pull requests.
     required: false
     default: "false"
+  on-empty:
+    description: >
+      Choose fail, skip or auto when no skills match. Auto fails full scans (including fallbacks)
+      and skips resolved changed-only scans. Leave unset to keep the v1 threshold checks.
+    required: false
+    default: ""
   fail-on:
     description: Fail when risk-severity reaches the selected threshold (low, medium, high, or critical). Set none to disable this check.
     required: false
@@ -77,6 +83,18 @@ outputs:
   scanned-count:
     description: Number of skill targets scanned.
     value: ${{ steps.scan.outputs['scanned-count'] }}
+  scan-scope:
+    description: Effective scan scope (full or changed-only).
+    value: ${{ steps.scan.outputs['scan-scope'] }}
+  scan-status:
+    description: Status is completed for one or more scanned skills, skipped for a skipped empty scan, or empty otherwise.
+    value: ${{ steps.scan.outputs['scan-status'] }}
+  scan-reason:
+    description: Reason for the scan status, including whether changed-only fell back to a full scan.
+    value: ${{ steps.scan.outputs['scan-reason'] }}
+  policy-failed:
+    description: String true if any policy check failed, false otherwise.
+    value: ${{ steps.scan.outputs['policy-failed'] }}
 
 runs:
   using: composite
@@ -87,6 +105,7 @@ runs:
       env:
         INPUT_PATH: ${{ inputs.path }}
         INPUT_CHANGED_ONLY: ${{ inputs.changed-only }}
+        INPUT_ON_EMPTY: ${{ inputs.on-empty }}
         SKILLSPECTOR_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         SKILLSPECTOR_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}

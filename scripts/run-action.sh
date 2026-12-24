@@ -24,6 +24,10 @@ if [[ ! -d "$scan_path" && ( ! -f "$scan_path" || "${scan_path##*/}" != "SKILL.m
   printf 'The scan path %q must be a directory or a SKILL.md file.\n' "$scan_path" >&2
   exit 2
 fi
+if [[ ! -r "$scan_path" || ( -d "$scan_path" && ! -x "$scan_path" ) ]]; then
+  printf 'Cannot read scan path %q. Check its permissions.\n' "$scan_path" >&2
+  exit 2
+fi
 output_root="$(cd -- "${RUNNER_TEMP:-${TMPDIR:-/tmp}}" && pwd -P)"
 output_dir="$(mktemp -d "${output_root}/skillspector-results.XXXXXX")"
 
@@ -36,10 +40,12 @@ if [[ "${changed_only,,}" =~ ^[[:space:]]*(true|yes|on|1)[[:space:]]*$ ]]; then
       changed_path_args=(-v "${changed_paths}:${changed_paths}:ro" -e "SKILLSPECTOR_CHANGED_PATHS_FILE=${changed_paths}")
     else
       changed_only=false
+      changed_path_args=(-e SKILLSPECTOR_CHANGED_ONLY_FALLBACK=true)
     fi
   else
     printf '%s\n' 'Changed-only fallback. Could not allocate the changed-path list. Scanning all matching skills.' >&2
     changed_only=false
+    changed_path_args=(-e SKILLSPECTOR_CHANGED_ONLY_FALLBACK=true)
   fi
 fi
 
@@ -83,6 +89,7 @@ docker_args=(
   -e "GITHUB_WORKSPACE=${workspace}"
   -e "INPUT_PATH=${input_path}"
   -e "INPUT_CHANGED_ONLY=${changed_only}"
+  -e INPUT_ON_EMPTY
   -e INPUT_FAIL_ON
   -e INPUT_MIN_SCORE
   -e INPUT_MAX_FINDINGS

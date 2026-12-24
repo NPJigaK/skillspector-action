@@ -37,13 +37,20 @@ class ScanResult:
     sarif_report: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class ScanSelection:
+    targets: list[Path]
+    scope: str
+    reason: str
+
+
 def run_action(config: Config, scanner: Scanner | None = None) -> int:
     config.validate_scan_path()
     scanner = scanner or run_skillspector
     config.output_dir.mkdir(parents=True, exist_ok=True)
-    targets = _discover_targets(config)
+    selection = _discover_targets(config)
     workspace = config.workspace or Path.cwd()
-    baseline = RepositoryBaseline(config.baseline if targets else None)
+    baseline = RepositoryBaseline(config.baseline if selection.targets else None)
 
     json_reports: list[dict[str, Any]] = []
     scanner_assessments: list[str] = []
@@ -54,7 +61,7 @@ def run_action(config: Config, scanner: Scanner | None = None) -> int:
 
     with tempfile.TemporaryDirectory(prefix="skillspector-action-") as temp:
         work_dir = Path(temp)
-        for target in targets:
+        for target in selection.targets:
             try:
                 result = scanner(target, work_dir, config.llm)
                 # The default scanner validates its reports before returning.
@@ -93,10 +100,24 @@ def run_action(config: Config, scanner: Scanner | None = None) -> int:
         print(f"WARNING {warning}", file=sys.stderr)
 
     summary = merge_json_reports(json_reports, suppressed_findings=suppressed_findings, findings=active_findings)
+    summary["scan_scope"] = selection.scope
+    summary["scan_reason"] = selection.reason
     policy = evaluate_policy(
-        summary, config.fail_on, config.min_score, max_findings=config.max_findings, count_severity=config.count_severity
+        summary,
+        config.fail_on,
+        config.min_score,
+        max_findings=config.max_findings,
+        count_severity=config.count_severity,
+        on_empty=config.on_empty,
     )
     summary["policy"] = policy
+    if selection.targets:
+        summary["scan_status"] = "completed"
+    elif config.on_empty and policy["passed"]:
+        summary["scan_status"] = "skipped"
+        print(f"Skipping scan (on-empty: {config.on_empty}, scope: {selection.scope}).")
+    else:
+        summary["scan_status"] = "empty"
     sarif = merge_sarif_reports(sarif_reports, paths=sarif_paths)
     markdown = render_markdown_summary(summary, scanner_assessments=scanner_assessments)
 
@@ -148,8 +169,17 @@ def evaluate_policy(
     min_score: int | None,
     max_findings: int | None = None,
     count_severity: str = "all",
+    on_empty: str | None = None,
 ) -> dict[str, Any]:
     failures: list[dict[str, Any]] = []
+    # An explicit empty policy takes precedence over thresholds on a synthetic
+    # score of zero. Without it, v1 still evaluates min-score on empty scans.
+    if on_empty and summary.get("scanned_count") == 0:
+        skip = on_empty == "skip" or (on_empty == "auto" and summary.get("scan_scope") == "changed-only")
+        if not skip:
+            failures.append({"check": "on-empty", "actual": 0, "limit": 1})
+        return {"passed": skip, "failures": failures, "on_empty": on_empty}
+
     score = int(summary.get("risk_score", 0) or 0)
     severity = normalize_severity(summary.get("risk_severity"))
 
@@ -182,24 +212,29 @@ def should_fail(
     min_score: int | None,
     max_findings: int | None = None,
     count_severity: str = "all",
+    on_empty: str | None = None,
 ) -> bool:
-    return not evaluate_policy(summary, fail_on, min_score, max_findings, count_severity)["passed"]
+    return not evaluate_policy(summary, fail_on, min_score, max_findings, count_severity, on_empty)["passed"]
 
 
-def _discover_targets(config: Config) -> list[Path]:
+def _discover_targets(config: Config) -> ScanSelection:
     changed_files = _changed_files_for_event(config) if config.changed_only else None
     if changed_files is None:
         targets = discover_skill_targets(config.path, excludes=config.excludes)
+        # The shell resolves PRs on the host. Python can also resolve them directly.
+        fallback = config.changed_only_fallback or config.changed_only
+        reason = "full-scan-fallback" if fallback else "skills-scanned"
         if not targets:
             print(f"No skills matched the scan path {str(config.path)!r} and exclusions.")
-        return targets
+            reason = "no-matching-skills-after-fallback" if fallback else "no-matching-skills"
+        return ScanSelection(targets, "full", reason)
 
     targets = targets_for_changed_files(
         config.path, changed_files, excludes=config.excludes, workspace=config.workspace or Path.cwd()
     )
     if not targets:
         print(f"No changed skills matched the scan path {str(config.path)!r} and exclusions.")
-    return targets
+    return ScanSelection(targets, "changed-only", "skills-scanned" if targets else "no-changed-skills")
 
 
 def _changed_files_for_event(config: Config) -> list[str] | None:
@@ -348,6 +383,10 @@ def _write_outputs(summary: dict[str, Any], json_path: Path, sarif_path: Path, m
         "risk-severity": str(summary.get("risk_severity", "none")),
         "findings-count": str(summary.get("findings_count", 0)),
         "scanned-count": str(summary.get("scanned_count", 0)),
+        "scan-scope": summary["scan_scope"],
+        "scan-status": summary["scan_status"],
+        "scan-reason": summary["scan_reason"],
+        "policy-failed": str(not summary["policy"]["passed"]).lower(),
     }
     with Path(output_path).open("a", encoding="utf-8") as output:
         for key, value in values.items():

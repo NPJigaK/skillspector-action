@@ -72,3 +72,10 @@ def test_count_check_uses_only_active_entries() -> None:
     assert not should_fail(summary, "none", None, count_severity="info")
     assert not should_fail(summary, "none", None, max_findings=1)
     assert should_fail(summary, "none", None, max_findings=0)
+
+
+def test_auto_requires_a_resolved_changed_only_scope_to_skip() -> None:
+    summary = merge_json_reports([])
+    assert should_fail(summary, "none", None, on_empty="auto")
+    summary["scan_scope"] = "changed-only"
+    assert not should_fail(summary, "none", 0, on_empty="auto")

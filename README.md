@@ -96,6 +96,29 @@ To scan only affected skills on pull requests and all skills on pushes, replace 
 
 If Git cannot resolve the [pull request diff](docs/advanced-usage.md#changed-only-scanning), the action scans all matching skills. If the diff contains no relevant changes, it scans zero skills.
 
+### Handle scans with no matching skills
+
+Use `on-empty: auto` to catch an empty release directory while allowing a pull request that only changes unrelated files.
+
+```yaml
+- uses: NPJigaK/skillspector-action@v1
+  with:
+    changed-only: ${{ github.event_name == 'pull_request' }}
+    on-empty: auto
+    fail-on: critical
+```
+
+| `on-empty` | Full scan with zero skills | Resolved PR diff with zero matching skills |
+| --- | --- | --- |
+| Unset (v1 default) | Apply existing thresholds | Apply existing thresholds |
+| `auto` | Fail | Skip |
+| `fail` | Fail | Fail |
+| `skip` | Skip | Skip |
+
+A failed diff falls back to a **full scan**. A skip returns success and reports `scan-status: skipped` in the Action outputs. GitHub shows the step as successful because it ran. A valid scan of one or more skills with zero findings always uses the normal thresholds.
+
+An explicit empty policy takes precedence over `min-score: 0` when no skills match. Leaving `on-empty` unset preserves the v1 behavior, including failure at `min-score: 0`. See [empty scan reports](docs/advanced-usage.md#empty-scan-reports) for examples.
+
 ### Publish to GitHub Code Scanning
 
 The artifact already includes SARIF. To show alerts in [GitHub Code Scanning](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file), set `upload-sarif: true` under the action's `with` block and update the workflow permissions.
@@ -115,6 +138,7 @@ For untrusted pull requests, use `pull_request` and avoid `pull_request_target`.
 | --- | --- | --- |
 | `path` | `.` | Directory or `SKILL.md` file to scan. Relative paths are resolved from the checkout. |
 | `changed-only` | `false` | On pull requests, scan only changed skill directories. |
+| `on-empty` | empty | Choose [how to handle zero matching skills](#handle-scans-with-no-matching-skills) with `auto`, `fail` or `skip`. |
 | `fail-on` | `none` | Fail at or above `low`, `medium`, `high` or `critical`. Use `none` to disable only the [severity check](#how-thresholds-work). |
 | `min-score` | empty | Fail when the highest risk score reaches or exceeds this integer. |
 | `max-findings` | empty | Fail when the [matching count](#limit-the-number-of-findings) exceeds this nonnegative integer. Leave empty for no limit. |
@@ -125,7 +149,7 @@ For untrusted pull requests, use `pull_request` and avoid `pull_request_target`.
 | `llm` | `false` | Enable [LLM analysis](docs/advanced-usage.md#llm-scans) with provider credentials. |
 | `artifact-name` | `skillspector-results` | Name of the report artifact. Set to `''` to skip artifact upload. |
 
-An invalid or unreadable `path` fails the action. A valid directory with no matching skills succeeds under the default policy. Check the run log if `scanned-count` is zero.
+An invalid or unreadable `path` fails the action even with `on-empty: skip`. A valid directory with no matching skills succeeds under the default policy.
 
 ## Outputs
 
@@ -140,6 +164,10 @@ Add `id: scan` to the SkillSpector step to use its outputs in later steps of the
 | `risk-severity` | Severity used by `fail-on`, normally the [highest active finding severity](docs/advanced-usage.md#reading-the-scan-summary). |
 | `findings-count` | All active findings after suppressions, regardless of `count-severity`. |
 | `scanned-count` | Number of skill targets scanned. |
+| `scan-scope` | Effective scope, either `full` (including fallbacks) or `changed-only`. |
+| `scan-status` | `completed` for one or more scanned skills, `skipped` for an explicit skip, or `empty` for other zero-target runs. |
+| `scan-reason` | [Reason for the selection](docs/advanced-usage.md#empty-scan-reports), including a fallback to a full scan. |
+| `policy-failed` | `true` if any policy check failed, otherwise `false`. A completed scan can fail policy. |
 
 Each scan writes reports to a separate temporary directory. If you run multiple scans in one workflow, give each a distinct `artifact-name`.
 
@@ -153,7 +181,7 @@ Add this badge to your README and replace `OWNER`, `REPO`, `main`, and `skillspe
 
 The badge shows the status of the whole workflow. With the quick start, a critical finding or a scan error fails the job. A `passing` badge can still mean there were lower-severity findings or zero skills scanned. It is not a security certification.
 
-If a full scan must cover at least one skill, [check for a missing or zero `scanned-count`](https://github.com/NPJigaK/deadlock-uradori/blob/main/.github/workflows/skillspector.yml). A changed-only pull request scan can legitimately select zero skills.
+If a full scan must cover at least one skill, [set `on-empty: auto`](#handle-scans-with-no-matching-skills). Use `on-empty: fail` to require a match on changed-only pull request scans too.
 
 ## Version and update policy
 

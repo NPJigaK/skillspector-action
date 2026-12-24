@@ -31,6 +31,8 @@ class Config:
     changed_paths_file: Path | None = None
     max_findings: int | None = None
     count_severity: str = "all"
+    on_empty: str | None = None
+    changed_only_fallback: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, workspace: Path | None = None) -> "Config":
@@ -44,6 +46,10 @@ class Config:
         count_severity = source.get("INPUT_COUNT_SEVERITY", "").strip().lower() or "all"
         if count_severity not in {"all", "info", "low", "medium", "high", "critical"}:
             raise ConfigError("INPUT_COUNT_SEVERITY must be one of: all, info, low, medium, high, critical")
+
+        on_empty = source.get("INPUT_ON_EMPTY", "").strip().lower() or None
+        if on_empty not in {None, "auto", "fail", "skip"}:
+            raise ConfigError("INPUT_ON_EMPTY must be one of: auto, fail, skip")
 
         min_score = _optional_int(source.get("INPUT_MIN_SCORE", ""))
         baseline_value = source.get("INPUT_BASELINE", "").strip()
@@ -65,6 +71,8 @@ class Config:
             changed_paths_file=Path(changed_paths_value) if changed_paths_value else None,
             max_findings=max_findings,
             count_severity=count_severity,
+            on_empty=on_empty,
+            changed_only_fallback=_parse_bool(source.get("SKILLSPECTOR_CHANGED_ONLY_FALLBACK", "false")),
         )
 
     def validate_scan_path(self) -> None:

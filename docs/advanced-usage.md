@@ -30,6 +30,24 @@ A successfully resolved empty diff selects zero skills. If Git cannot
 resolve the PR diff, the run log gives the reason and the action scans all
 skills that match the configured path and exclusions.
 
+## Empty scan reports
+
+The [empty scan policy](../README.md#handle-scans-with-no-matching-skills) applies after path validation, skill discovery and exclusions. The action trims whitespace and ignores case in `on-empty`. Omitted or blank values retain v1 behavior.
+
+| `scan-reason` | What happened | `on-empty: auto` |
+| --- | --- | --- |
+| `no-matching-skills` | A full scan found no matching skills, including when all were excluded. | Fail |
+| `no-changed-skills` | Git resolved the PR diff and it selected no skills. | Skip |
+| `no-matching-skills-after-fallback` | The PR diff was unavailable and full discovery found no matching skills. | Fail |
+| `full-scan-fallback` | Full discovery after a changed-only fallback selected one or more skills. | Check thresholds |
+| `skills-scanned` | The requested scope selected one or more skills. | Check thresholds |
+
+For example, an unrelated README change can produce `scan-scope: changed-only`, `scan-status: skipped`, `scanned-count: 0` and `policy-failed: false`. An empty full scan with the same setting reports `scan-status: empty` and `policy-failed: true`. With `on-empty` unset, the empty status remains `empty` and the ordinary thresholds determine success or failure.
+
+The action writes all three reports even if the empty policy fails. In `results.json`, see `scan_scope`, `scan_status`, `scan_reason`, `scanned_count` and `policy`. The summary explains why no skills were scanned. The existing numeric outputs stay at zero for compatibility. Check `scanned-count` before interpreting a zero risk score or finding count.
+
+An invalid path or scanner error can leave outputs unavailable. In a later step that runs with `if: always()`, check for missing outputs before treating a count as zero.
+
 ## Reading the scan summary
 
 The job summary and `summary.md` show two different measures of severity.
