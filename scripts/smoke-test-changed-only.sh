@@ -61,6 +61,10 @@ run_case() {
   local checkout="$smoke_root/$name"
   local runner_temp="$smoke_root/$name-temp"
   local checkout_sha shallow=false
+  local exclude="" status=0
+  if [[ "$name" == unresolved-head-excluded ]]; then
+    exclude="*"
+  fi
   local clone_args=(--quiet --branch "$ref")
   if [[ "$depth" == 1 ]]; then
     clone_args+=(--depth 1)
@@ -77,7 +81,7 @@ run_case() {
     return 1
   fi
   # A full checkout must work without a fetch, even if origin is unavailable.
-  if [[ "$shallow" == false || "$name" == unresolved-head ]]; then
+  if [[ "$shallow" == false || "$name" == unresolved-head* ]]; then
     git -C "$checkout" remote set-url origin "$missing_url"
   fi
 
@@ -94,20 +98,21 @@ run_case() {
     INPUT_IMAGE="$image" \
     INPUT_PATH=. \
     INPUT_CHANGED_ONLY=true \
+    INPUT_ON_EMPTY=auto \
     INPUT_FAIL_ON=none \
     INPUT_MIN_SCORE= \
-    INPUT_EXCLUDE= \
+    INPUT_EXCLUDE="$exclude" \
     INPUT_BASELINE= \
     INPUT_LLM=false \
     GIT_TRACE2_EVENT="$runner_temp/git-trace.jsonl" \
-    bash "$script_dir/run-action.sh" 2>&1 | tee "$runner_temp/scan.log"
+    bash "$script_dir/run-action.sh" 2>&1 | tee "$runner_temp/scan.log" || status=$?
 
-  python - "$name" "$runner_temp" "$shallow" "$@" <<'PY'
+  python - "$name" "$runner_temp" "$shallow" "$status" "$@" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-name, temp, shallow, *expected_skills = sys.argv[1:]
+name, temp, shallow, exit_code, *expected_skills = sys.argv[1:]
 root = Path(temp)
 outputs = dict(line.split("=", 1) for line in (root / "outputs").read_text(encoding="utf-8").splitlines())
 report_path = Path(outputs["json"])
@@ -117,8 +122,25 @@ actual_skills = sorted(scan["skill"]["name"] for scan in report["reports"])
 assert actual_skills == expected_skills, (name, actual_skills, expected_skills)
 assert report["scanned_count"] == int(outputs["scanned-count"]) == len(expected_skills), (name, outputs)
 
+if name == "unresolved-head-excluded":
+    scope, status, reason = "full", "empty", "no-matching-skills-after-fallback"
+elif name == "unresolved-head":
+    scope, status, reason = "full", "completed", "full-scan-fallback"
+elif name == "empty-diff":
+    scope, status, reason = "changed-only", "skipped", "no-changed-skills"
+else:
+    scope, status, reason = "changed-only", "completed", "skills-scanned"
+
+assert report["scan_scope"] == outputs["scan-scope"] == scope, (name, outputs)
+assert report["scan_status"] == outputs["scan-status"] == status, (name, outputs)
+assert report["scan_reason"] == outputs["scan-reason"] == reason, (name, outputs)
+failed = name == "unresolved-head-excluded"
+assert int(exit_code) == int(failed), (name, exit_code)
+assert report["policy"]["passed"] is (not failed), (name, report["policy"])
+assert outputs["policy-failed"] == str(failed).lower(), (name, outputs)
+
 log = (root / "scan.log").read_text(encoding="utf-8")
-if name == "unresolved-head":
+if name.startswith("unresolved-head"):
     assert "Changed-only fallback." in log, (name, log)
     assert "Git could not fetch the PR history from origin." in log, (name, log)
     assert "Scanning all matching skills." in log, (name, log)
@@ -138,3 +160,4 @@ run_case full-merge pr-merge full "$head_sha" alpha
 run_case full-head pr-head full "$head_sha" alpha
 run_case empty-diff pr-empty full "$empty_sha"
 run_case unresolved-head pr-head 1 "$head_sha" alpha beta gamma
+run_case unresolved-head-excluded pr-head 1 "$head_sha"

@@ -101,11 +101,31 @@ def format_policy_failure(failure: dict[str, Any]) -> str:
     check = failure["check"]
     actual = failure["actual"]
     limit = failure["limit"]
+    if check == "on-empty":
+        return f"`on-empty` requires at least {limit} skill. Scanned {actual}."
     if check == "max-findings":
         severity = failure["count_severity"]
         scope = "all" if severity == "all" else f"{severity} and above"
         return f"`{check}` ({scope}): {actual} > {limit}"
     return f"`{check}`: {actual} >= {limit}"
+
+
+def _empty_scan_message(summary: dict[str, Any]) -> str:
+    reason = {
+        "no-matching-skills": "No skills matched the scan path and exclusions.",
+        "no-changed-skills": "The resolved pull request diff selected no matching skills.",
+        "no-matching-skills-after-fallback": (
+            "Changed-only scanning fell back to a full scan, which found no matching skills."
+        ),
+    }[summary["scan_reason"]]
+    mode = summary["policy"].get("on_empty")
+    if not mode:
+        decision = "No `on-empty` policy was set. The v1 thresholds still apply."
+    elif summary["scan_status"] == "skipped":
+        decision = f"`on-empty: {mode}` skipped this scan."
+    else:
+        decision = f"`on-empty: {mode}` failed this scan."
+    return f"**No skills were scanned.** {reason} {decision}"
 
 
 def render_markdown_summary(summary: dict[str, Any], *, scanner_assessments: Sequence[str] = ()) -> str:
@@ -117,18 +137,26 @@ def render_markdown_summary(summary: dict[str, Any], *, scanner_assessments: Seq
     if 0 < len(scanner_assessments) < scanned:
         assessment += f" ({len(scanner_assessments)} of {scanned} skills reported)"
 
-    lines = [
-        "# SkillSpector Summary",
-        "",
-        f"- Scanned skills: {scanned}",
-        f"- Findings: {summary.get('findings_count', 0)}",
-        f"- Suppressed: {summary.get('suppressed_count', 0)}",
-        f"- Risk score: {summary.get('risk_score', 0)}",
-        f"- Overall scanner assessment (before baseline): {assessment}",
-        f"- Highest active finding severity: {finding_severity}",
-    ]
-    if policy_severity != finding_severity:
-        lines.append(f"- Severity used for `fail-on`: {policy_severity}")
+    lines = ["# SkillSpector Summary", ""]
+    if summary.get("scan_status") in {"empty", "skipped"}:
+        lines.extend([_empty_scan_message(summary), ""])
+    if "scan_scope" in summary:
+        lines.append(f"- Scan scope: {summary['scan_scope']}")
+        if summary["scan_reason"] == "full-scan-fallback":
+            lines.append("- Changed-only scanning fell back to a full scan.")
+    lines.append(f"- Scanned skills: {scanned}")
+    if scanned:
+        lines.extend(
+            [
+                f"- Findings: {summary.get('findings_count', 0)}",
+                f"- Suppressed: {summary.get('suppressed_count', 0)}",
+                f"- Risk score: {summary.get('risk_score', 0)}",
+                f"- Overall scanner assessment (before baseline): {assessment}",
+                f"- Highest active finding severity: {finding_severity}",
+            ]
+        )
+        if policy_severity != finding_severity:
+            lines.append(f"- Severity used for `fail-on`: {policy_severity}")
     lines.append("")
     if failures := summary.get("policy", {}).get("failures"):
         lines.extend(["## Policy failures", ""])
