@@ -141,6 +141,44 @@ def test_run_action_uses_skillspector_v2_issues_and_risk_assessment(tmp_path: Pa
     assert score_code == 1
 
 
+@pytest.mark.parametrize(
+    ("fail_on", "min_score", "expected_exit"),
+    [
+        ("critical", None, 0),  # Quick start
+        ("critical", 91, 0),
+        ("high", 91, 1),  # Only the finding meets its threshold
+        ("critical", 90, 1),  # Only the score meets its threshold
+    ],
+)
+def test_overall_assessment_and_finding_thresholds(
+    tmp_path: Path, monkeypatch, fail_on: str, min_score: int | None, expected_exit: int
+) -> None:
+    target = tmp_path / "SKILL.md"
+    target.write_text("# Skill\n", encoding="utf-8")
+    output_dir = tmp_path / "results"
+    github_output = tmp_path / "github_output.txt"
+    step_summary = tmp_path / "step_summary.md"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(github_output))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(step_summary))
+    report = _v2_report()
+    report["risk_assessment"].update(score=90, severity="CRITICAL")
+
+    code = run_action(
+        Config(path=target, output_dir=output_dir, fail_on=fail_on, min_score=min_score),
+        scanner=lambda *_: ScanResult(report, _v2_sarif()),
+    )
+
+    assert code == expected_exit
+    outputs = github_output.read_text(encoding="utf-8").splitlines()
+    assert "risk-severity=high" in outputs
+    assert "risk-score=90" in outputs
+    summary = step_summary.read_text(encoding="utf-8")
+    assert "Overall scanner assessment (before baseline): critical" in summary
+    assert "Highest active finding severity: high" in summary
+    assert "Severity used for `fail-on`" not in summary
+    assert summary.strip() == (output_dir / "summary.md").read_text(encoding="utf-8").strip()
+
+
 def _scan_output_paths(command: list[str]) -> tuple[Path, Path]:
     json_path = Path(command[command.index("--output") + 1])
     sarif_arg = command[command.index("--report") + 1]
@@ -211,6 +249,23 @@ def test_legacy_findings_and_string_score_still_drive_policy(tmp_path: Path) -> 
     assert results["risk_severity"] == "high"
     assert results["findings"][0]["rule_id"] == "SS001"
     assert results["reports"][0]["filtered_findings"] is None
+    summary = (output_dir / "summary.md").read_text(encoding="utf-8")
+    assert "Overall scanner assessment (before baseline): not reported" in summary
+
+
+def test_empty_findings_keep_the_v1_report_severity_fallback_visible(tmp_path: Path) -> None:
+    target = tmp_path / "SKILL.md"
+    target.write_text("# Skill\n", encoding="utf-8")
+    output_dir = tmp_path / "results"
+    scan = _clean_scan()
+    scan.json_report["risk_assessment"] = {"score": 70, "severity": "HIGH"}
+
+    assert run_action(Config(path=target, output_dir=output_dir, fail_on="high"), scanner=lambda *_: scan) == 1
+
+    summary = (output_dir / "summary.md").read_text(encoding="utf-8")
+    assert "Overall scanner assessment (before baseline): high" in summary
+    assert "Highest active finding severity: none" in summary
+    assert "Severity used for `fail-on`: high" in summary
 
 
 @pytest.mark.parametrize(
@@ -561,6 +616,9 @@ def test_baseline_suppresses_skillspector_v2_issue(tmp_path: Path) -> None:
     assert results["reports"][0]["risk_assessment"]["severity"] == "LOW"
     assert results["reports"][0]["risk_assessment"]["recommendation"] == "SAFE"
     assert sarif["runs"][0]["results"] == []
+    summary = (output_dir / "summary.md").read_text(encoding="utf-8")
+    assert "Overall scanner assessment (before baseline): high" in summary
+    assert "Highest active finding severity: none" in summary
 
 
 def test_sarif_baseline_identity_uses_v2_canonical_message() -> None:

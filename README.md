@@ -14,7 +14,7 @@ The action finds directories containing `SKILL.md` and lists findings in the job
 
 ## Quick start
 
-Save this workflow as `.github/workflows/skillspector.yml`. It scans all skills on every pull request and on pushes to `main`.
+Save this workflow as `.github/workflows/skillspector.yml`. It scans all skills on every pull request and on pushes to `main`. A critical finding fails the job.
 
 ```yaml
 name: SkillSpector
@@ -33,11 +33,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: NPJigaK/skillspector-action@v1
+        with:
+          fail-on: critical
 ```
 
-Open the workflow run in **Actions** to review the findings, risk score, and severity. Download the `skillspector-results` artifact for `results.json`, `results.sarif`, and `summary.md`.
+This example sets `fail-on: critical` explicitly. A skill with only high findings can still pass even if SkillSpector [rates the skill critical overall](#how-thresholds-work). Use `fail-on: high` to fail on both high and critical findings.
 
-By default, the action reports findings without failing CI (`fail-on: none` and no score threshold). Scan errors and invalid reports still fail the job.
+For report-only scans, use the v1 defaults (`fail-on: none` and no `min-score`). Scan errors and invalid reports still fail the job.
+
+Open the workflow run in **Actions** to review the job summary. Download the `skillspector-results` artifact for `results.json`, `results.sarif`, and `summary.md`.
 
 ## Examples
 
@@ -49,7 +53,21 @@ By default, the action reports findings without failing CI (`fail-on: none` and 
 
 ## Configure the scan
 
-### Scan changed skills and fail on critical risk
+### How thresholds work
+
+SkillSpector gives each skill an **overall assessment**. Each finding also has its own **severity**. The action checks `risk-severity` for `fail-on` and `risk-score` for `min-score`. If you set both thresholds, meeting either one fails the step.
+
+For example, SkillSpector rates a skill **CRITICAL** overall. Its highest active finding is **HIGH**. The action outputs `risk-severity: high` and `risk-score: 90`.
+
+| Settings | Result for this skill |
+| --- | --- |
+| `fail-on: critical` | Passes. No finding is critical. |
+| `fail-on: high` | Fails. A high finding meets the threshold. |
+| `fail-on: critical` and `min-score: 90` | Fails. The score reaches the threshold. |
+
+Completed scans still upload reports when a threshold is met. See [how to read the summary](docs/advanced-usage.md#reading-the-scan-summary) for baseline and multi-skill behavior.
+
+### Scan changed skills on pull requests
 
 To scan only affected skills on pull requests and all skills on pushes, replace the SkillSpector step in the quick start.
 
@@ -61,8 +79,6 @@ To scan only affected skills on pull requests and all skills on pushes, replace 
 ```
 
 If Git cannot resolve the [pull request diff](docs/advanced-usage.md#changed-only-scanning), the action scans all matching skills. If the diff contains no relevant changes, it scans zero skills.
-
-Use `fail-on: high` to include high and critical risk, or `min-score: 70` to fail at a risk score of 70 or higher. If you set both thresholds, meeting either one fails the step. Completed scans still upload reports when a threshold is met.
 
 ### Publish to GitHub Code Scanning
 
@@ -83,7 +99,7 @@ For untrusted pull requests, use `pull_request` and avoid `pull_request_target`.
 | --- | --- | --- |
 | `path` | `.` | Directory or `SKILL.md` file to scan. Relative paths are resolved from the checkout. |
 | `changed-only` | `false` | On pull requests, scan only changed skill directories. |
-| `fail-on` | `none` | Set the minimum severity to `high` or `critical`. Use `none` to disable the severity check. |
+| `fail-on` | `none` | Set the [severity threshold](#how-thresholds-work) to `high` or `critical`. Use `none` to disable the severity check. |
 | `min-score` | empty | Fail when the highest risk score reaches or exceeds this integer. |
 | `upload-sarif` | `false` | Upload the SARIF report to GitHub Code Scanning. |
 | `exclude` | empty | [Glob patterns](docs/advanced-usage.md#exclude-patterns) to skip, separated by commas or newlines. |
@@ -103,7 +119,7 @@ Add `id: scan` to the SkillSpector step to use its outputs in later steps of the
 | `json` | Path to the generated JSON report. |
 | `markdown` | Path to the Markdown summary. |
 | `risk-score` | Highest risk score across scanned skills. |
-| `risk-severity` | Highest risk severity across scanned skills. |
+| `risk-severity` | Severity used by `fail-on`, normally the [highest active finding severity](docs/advanced-usage.md#reading-the-scan-summary). |
 | `findings-count` | Finding count after suppressions. |
 | `scanned-count` | Number of skill targets scanned. |
 
@@ -117,7 +133,9 @@ Add this badge to your README and replace `OWNER`, `REPO`, `main`, and `skillspe
 [![SkillSpector scan](https://github.com/OWNER/REPO/actions/workflows/skillspector.yml/badge.svg?branch=main)](https://github.com/OWNER/REPO/actions/workflows/skillspector.yml?query=branch%3Amain)
 ```
 
-The badge shows the workflow status under your configured policy. It is not a security certification.
+The badge shows the status of the whole workflow. With the quick start, a critical finding or a scan error fails the job. A `passing` badge can still mean there were lower-severity findings or zero skills scanned. It is not a security certification.
+
+If a full scan must cover at least one skill, [check for a missing or zero `scanned-count`](https://github.com/NPJigaK/deadlock-uradori/blob/main/.github/workflows/skillspector.yml). A changed-only pull request scan can legitimately select zero skills.
 
 ## Version and update policy
 

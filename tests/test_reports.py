@@ -104,16 +104,19 @@ def test_merge_sarif_reports_outputs_single_run_with_deduplicated_rules() -> Non
 def test_render_markdown_summary_contains_key_counts() -> None:
     markdown = render_markdown_summary(
         {
-            "scanned_count": 2,
+            "scanned_count": 3,
             "findings_count": 1,
             "suppressed_count": 3,
             "risk_score": 88,
             "risk_severity": "high",
-        }
+            "findings": [{"severity": "HIGH"}],
+        },
+        scanner_assessments=["CRITICAL", "LOW"],
     )
 
-    assert "Scanned skills: 2" in markdown
+    assert "Scanned skills: 3" in markdown
     assert "Findings: 1" in markdown
     assert "Suppressed: 3" in markdown
     assert "Risk score: 88" in markdown
-    assert "Risk severity: high" in markdown
+    assert "Overall scanner assessment (before baseline): critical (2 of 3 skills reported)" in markdown
+    assert "Highest active finding severity: high" in markdown
