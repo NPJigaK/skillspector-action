@@ -35,7 +35,7 @@ def test_readme_documents_core_usage_and_security_notes() -> None:
     assert "docs/maintainer.md" in readme
 
 
-def test_quick_start_uses_read_only_permissions_and_default_inputs() -> None:
+def test_quick_start_uses_read_only_permissions_and_fails_on_critical_finding() -> None:
     readme = Path("README.md").read_text(encoding="utf-8")
     example = readme.split("## Quick start", 1)[1].split("```yaml\n", 1)[1].split("```", 1)[0]
     workflow = yaml.load(example, Loader=yaml.BaseLoader)
@@ -43,8 +43,12 @@ def test_quick_start_uses_read_only_permissions_and_default_inputs() -> None:
     assert set(workflow["on"]) == {"pull_request", "push"}
     assert workflow["permissions"] == {"contents": "read"}
     steps = workflow["jobs"]["scan"]["steps"]
+    assert len(steps) == 2
     assert steps[0]["uses"].startswith("actions/checkout@")
-    assert steps[1] == {"uses": "NPJigaK/skillspector-action@v1"}
+    assert steps[1] == {
+        "uses": "NPJigaK/skillspector-action@v1",
+        "with": {"fail-on": "critical"},
+    }
 
 
 def test_readme_links_to_example_repositories_and_workflows() -> None:

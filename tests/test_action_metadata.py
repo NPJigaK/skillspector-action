@@ -4,6 +4,7 @@ from pathlib import Path
 import yaml
 
 from skillspector_action import __version__
+from skillspector_action.config import Config
 
 
 def test_python_package_version_matches_runtime_version() -> None:
@@ -37,6 +38,16 @@ def test_action_metadata_declares_inputs_outputs_and_composite_runtime() -> None
     assert action["outputs"]["risk-severity"]["value"] == "${{ steps.scan.outputs['risk-severity'] }}"
     assert action["outputs"]["findings-count"]["value"] == "${{ steps.scan.outputs['findings-count'] }}"
     assert action["outputs"]["scanned-count"]["value"] == "${{ steps.scan.outputs['scanned-count'] }}"
+
+
+def test_action_defaults_leave_failure_thresholds_unset(tmp_path: Path) -> None:
+    inputs = yaml.safe_load(Path("action.yml").read_text(encoding="utf-8"))["inputs"]
+    assert inputs["fail-on"]["default"] == "none"
+    assert inputs["min-score"]["default"] == ""
+
+    config = Config.from_env({"GITHUB_WORKSPACE": str(tmp_path)})
+    assert config.fail_on == "none"
+    assert config.min_score is None
 
 
 def test_action_metadata_uploads_artifacts_and_sarif() -> None:

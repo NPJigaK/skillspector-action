@@ -44,6 +44,7 @@ def run_action(config: Config, scanner: Scanner | None = None) -> int:
     baseline = RepositoryBaseline(config.baseline if targets else None)
 
     json_reports: list[dict[str, Any]] = []
+    scanner_assessments: list[str] = []
     sarif_reports: list[dict[str, Any]] = []
     sarif_paths: list[ReportPaths] = []
     active_findings: list[dict[str, Any]] = []
@@ -68,6 +69,9 @@ def run_action(config: Config, scanner: Scanner | None = None) -> int:
                 return 2
             paths = ReportPaths(workspace, target)
             report = dict(result.json_report)
+            # Baseline processing can rewrite the assessment in the v1 JSON report.
+            if assessment := report.get("risk_assessment", {}).get("severity"):
+                scanner_assessments.append(assessment)
             findings = extract_findings(report)
             active: list[dict[str, Any]] = []
             for finding in findings:
@@ -88,7 +92,7 @@ def run_action(config: Config, scanner: Scanner | None = None) -> int:
 
     summary = merge_json_reports(json_reports, suppressed_findings=suppressed_findings, findings=active_findings)
     sarif = merge_sarif_reports(sarif_reports, paths=sarif_paths)
-    markdown = render_markdown_summary(summary)
+    markdown = render_markdown_summary(summary, scanner_assessments=scanner_assessments)
 
     json_path = config.output_dir / "results.json"
     sarif_path = config.output_dir / "results.sarif"

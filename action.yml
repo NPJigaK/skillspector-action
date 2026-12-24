@@ -15,7 +15,7 @@ inputs:
     required: false
     default: "false"
   fail-on:
-    description: Failure threshold. One of none, high, critical.
+    description: Fail when risk-severity reaches high or critical. Set none to disable this check.
     required: false
     default: "none"
   min-score:
@@ -61,7 +61,7 @@ outputs:
     description: Highest risk score across scanned skills.
     value: ${{ steps.scan.outputs['risk-score'] }}
   risk-severity:
-    description: Highest risk severity across scanned skills.
+    description: Severity used by fail-on, normally the highest active finding severity.
     value: ${{ steps.scan.outputs['risk-severity'] }}
   findings-count:
     description: Finding count after suppressions.

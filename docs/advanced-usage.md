@@ -30,6 +30,17 @@ A successfully resolved empty diff selects zero skills. If Git cannot
 resolve the PR diff, the run log gives the reason and the action scans all
 skills that match the configured path and exclusions.
 
+## Reading the scan summary
+
+The job summary and `summary.md` show two different measures of severity.
+
+- **Overall scanner assessment** is the highest `risk_assessment.severity` that SkillSpector reported before the action applied the [baseline](#baseline). If no report provides an assessment, the summary shows `not reported`.
+- **Highest active finding severity** is the highest severity among findings left after baseline suppression. It is `none` when no findings remain.
+
+The [quick start](../README.md#quick-start) checks the `risk-severity` output with `fail-on: critical`. For skills with active findings, the action uses their highest finding severity. If a scan originally returned an empty findings list, v1 can fall back to a report-level severity for that skill. When the resulting `risk-severity` differs from the highest active finding severity, the summary shows the value used by `fail-on` separately.
+
+The `risk-score` output is the highest score used for `min-score`. With multiple skills, the highest score, overall assessment and highest finding severity can come from different skills. The per-skill reports in `results.json` reflect baseline processing, which can change assessment fields.
+
 ## Report paths
 
 For local scans, the JSON finding list and Markdown summary show paths relative

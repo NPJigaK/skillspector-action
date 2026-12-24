@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from copy import deepcopy
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 from .report_paths import ReportPaths
 
@@ -97,18 +97,28 @@ def merge_sarif_reports(
     }
 
 
-def render_markdown_summary(summary: dict[str, Any]) -> str:
+def render_markdown_summary(summary: dict[str, Any], *, scanner_assessments: Sequence[str] = ()) -> str:
+    findings = summary.get("findings", [])
+    finding_severity = highest_severity(finding.get("severity", "none") for finding in findings)
+    policy_severity = summary.get("risk_severity", "none")
+    assessment = highest_severity(scanner_assessments) if scanner_assessments else "not reported"
+    scanned = summary.get("scanned_count", 0)
+    if 0 < len(scanner_assessments) < scanned:
+        assessment += f" ({len(scanner_assessments)} of {scanned} skills reported)"
+
     lines = [
         "# SkillSpector Summary",
         "",
-        f"- Scanned skills: {summary.get('scanned_count', 0)}",
+        f"- Scanned skills: {scanned}",
         f"- Findings: {summary.get('findings_count', 0)}",
         f"- Suppressed: {summary.get('suppressed_count', 0)}",
         f"- Risk score: {summary.get('risk_score', 0)}",
-        f"- Risk severity: {summary.get('risk_severity', 'none')}",
-        "",
+        f"- Overall scanner assessment (before baseline): {assessment}",
+        f"- Highest active finding severity: {finding_severity}",
     ]
-    findings = summary.get("findings", [])
+    if policy_severity != finding_severity:
+        lines.append(f"- Severity used for `fail-on`: {policy_severity}")
+    lines.append("")
     if findings:
         lines.extend(["## Findings", ""])
         for finding in findings:
