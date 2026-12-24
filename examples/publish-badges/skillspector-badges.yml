@@ -1,0 +1,174 @@
+name: Publish SkillSpector badges
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  scan:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      uploaded: ${{ steps.upload.outcome }}
+    steps:
+      - uses: actions/checkout@v7
+        id: checkout
+        with:
+          persist-credentials: false
+
+      - name: Scan the repository
+        id: repository
+        uses: NPJigaK/skillspector-action@v1
+        with:
+          path: .
+          changed-only: false
+          on-empty: auto
+          fail-on: high
+          badge: true
+          badge-label: Repository
+          badge-format: summary
+          artifact-name: repository-report-${{ github.run_attempt }}
+
+      - name: Scan the staged release archive
+        id: archive
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        uses: NPJigaK/skillspector-action@v1
+        with:
+          path: dist/skills
+          changed-only: false
+          on-empty: auto
+          fail-on: high
+          badge: true
+          badge-label: Release archive
+          badge-format: count
+          artifact-name: release-archive-report-${{ github.run_attempt }}
+
+      - name: Assemble only the two public SVGs
+        id: bundle
+        if: ${{ !cancelled() }}
+        env:
+          REPOSITORY: ${{ toJSON(steps.repository) }}
+          ARCHIVE: ${{ toJSON(steps.archive) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          def badge(step, label):
+              outputs = step.get("outputs", {})
+              scope = outputs.get("scan-scope")
+              if scope and scope != "full":
+                  raise SystemExit("Refusing to publish a partial scan")
+              if outputs.get("scan-status") in ("empty", "skipped"):
+                  return "not scanned"
+              if scope != "full" or outputs.get("scan-status") != "completed":
+                  return "scan error"
+              try:
+                  report = json.loads(Path(outputs["json"]).read_text())
+                  if report["scan_scope"] != "full":
+                      raise SystemExit("Refusing to publish a partial scan")
+                  if report["coverage"]["incomplete_count"]:
+                      return "incomplete"
+                  count = int(outputs["scanned-count"])
+                  passed = report["policy"]["passed"]
+                  if (count <= 0 or report["scan_status"] != "completed"
+                          or report["scanned_count"] != count
+                          or outputs["policy-failed"] != ("false" if passed else "true")
+                          or step["outcome"] != ("success" if passed else "failure")):
+                      return "scan error"
+                  endpoint = json.loads(Path(outputs["badge-json"]).read_text())
+                  svg = Path(outputs["badge-svg"]).read_bytes()
+                  root = ElementTree.fromstring(svg)
+                  if (endpoint["label"] == label and endpoint["message"]
+                          and root.tag == "{http://www.w3.org/2000/svg}svg"
+                          and root.attrib["aria-label"] == f"{label}: {endpoint['message']}"):
+                      return svg
+              except (OSError, ValueError, KeyError, TypeError, ElementTree.ParseError):
+                  pass
+              return "scan error"
+
+          site = Path(os.environ["RUNNER_TEMP"]) / "badge-site"
+          site.mkdir()
+          failed = False
+          for name, label, key in [("repository", "Repository", "REPOSITORY"),
+                                   ("release-archive", "Release archive", "ARCHIVE")]:
+              result = badge(json.loads(os.environ[key]), label)
+              if isinstance(result, bytes):
+                  (site / f"{name}.svg").write_bytes(result)
+                  continue
+              failed = True
+              print(f"::error::{label}: {result}")
+              (site / f"{name}.svg").write_text(
+                  '<svg xmlns="http://www.w3.org/2000/svg" width="210" height="22" role="img">'
+                  f'<title>{label}: {result}</title><rect width="210" height="22" rx="4" fill="#4b5563"/>'
+                  f'<text x="105" y="15" text-anchor="middle" font-family="sans-serif" font-size="12" fill="white">'
+                  f'{label}: {result}</text></svg>'
+              )
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("ready=true", file=output)
+          if failed:
+              raise SystemExit(1)
+          PY
+
+      - name: Upload the badge site
+        id: upload
+        if: ${{ !cancelled() && steps.bundle.outputs.ready == 'true' }}
+        uses: actions/upload-pages-artifact@v3
+        with:
+          name: badges-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/badge-site
+
+  publish:
+    needs: scan
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      !github.event.deleted && needs.scan.outputs.uploaded == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency:
+      group: skillspector-badge-pages
+      queue: max
+    steps:
+      - name: Check the branch and latest push run inside the deployment queue
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          def api(path):
+              return json.loads(subprocess.check_output(["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"]))
+
+          head = api("git/ref/heads/main")["object"]["sha"]
+          runs = api("actions/workflows/skillspector-badges.yml/runs?branch=main&event=push")["workflow_runs"]
+          latest = max(runs, key=lambda run: run["run_number"])
+          current = (int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"]))
+          if (latest["id"], latest["run_attempt"]) == current and head == os.environ["GITHUB_SHA"]:
+              with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                  print("deploy=true", file=output)
+          else:
+              print("Skipping superseded scan", current)
+          PY
+
+      - name: Deploy both badges
+        id: deploy
+        if: steps.current.outputs.deploy == 'true'
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: badges-${{ github.run_attempt }}
