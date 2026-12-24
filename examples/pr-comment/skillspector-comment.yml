@@ -1,0 +1,36 @@
+name: SkillSpector PR comment
+
+on:
+  workflow_run:
+    workflows: [SkillSpector PR scan]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  publish:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      github.event.workflow_run.pull_requests[0].number != null &&
+      github.event.workflow_run.pull_requests[1] == null
+    concurrency:
+      group: skillspector-comment-${{ github.event.workflow_run.pull_requests[0].number }}-skills
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the trusted default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Update the PR comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/skillspector-comment.py
