@@ -7,7 +7,11 @@ from pathlib import Path
 from typing import Mapping
 
 
-class ScanPathError(ValueError):
+class ConfigError(ValueError):
+    """An action input is invalid."""
+
+
+class ScanPathError(ConfigError):
     """The configured scan path cannot be used."""
 
 
@@ -25,14 +29,21 @@ class Config:
     event_name: str = ""
     event_path: Path | None = None
     changed_paths_file: Path | None = None
+    max_findings: int | None = None
+    count_severity: str = "all"
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, workspace: Path | None = None) -> "Config":
         source = env or os.environ
         workspace_path = Path(workspace or source.get("GITHUB_WORKSPACE", ".")).resolve()
         fail_on = source.get("INPUT_FAIL_ON", "none").strip().lower() or "none"
-        if fail_on not in {"none", "high", "critical"}:
-            raise ValueError("INPUT_FAIL_ON must be one of: none, high, critical")
+        if fail_on not in {"none", "low", "medium", "high", "critical"}:
+            raise ConfigError("INPUT_FAIL_ON must be one of: none, low, medium, high, critical")
+
+        max_findings = _parse_max_findings(source.get("INPUT_MAX_FINDINGS", ""))
+        count_severity = source.get("INPUT_COUNT_SEVERITY", "").strip().lower() or "all"
+        if count_severity not in {"all", "info", "low", "medium", "high", "critical"}:
+            raise ConfigError("INPUT_COUNT_SEVERITY must be one of: all, info, low, medium, high, critical")
 
         min_score = _optional_int(source.get("INPUT_MIN_SCORE", ""))
         baseline_value = source.get("INPUT_BASELINE", "").strip()
@@ -52,6 +63,8 @@ class Config:
             event_name=source.get("GITHUB_EVENT_NAME", ""),
             event_path=Path(event_path_value) if event_path_value else None,
             changed_paths_file=Path(changed_paths_value) if changed_paths_value else None,
+            max_findings=max_findings,
+            count_severity=count_severity,
         )
 
     def validate_scan_path(self) -> None:
@@ -98,3 +111,15 @@ def _parse_list(value: str) -> list[str]:
 def _optional_int(value: str) -> int | None:
     value = value.strip()
     return int(value) if value else None
+
+
+def _parse_max_findings(value: str) -> int | None:
+    value = value.strip()
+    if not value:
+        return None
+    if not (value.isascii() and value.isdecimal()):
+        raise ConfigError("INPUT_MAX_FINDINGS must be a non-negative integer using ASCII digits (0-9)")
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise ConfigError("INPUT_MAX_FINDINGS has too many digits") from exc

@@ -22,6 +22,8 @@ def test_action_metadata_declares_inputs_outputs_and_composite_runtime() -> None
         "changed-only",
         "fail-on",
         "min-score",
+        "max-findings",
+        "count-severity",
         "upload-sarif",
         "exclude",
         "baseline",
@@ -30,6 +32,10 @@ def test_action_metadata_declares_inputs_outputs_and_composite_runtime() -> None
         "image",
     ]:
         assert input_name in action["inputs"]
+
+    scan = next(step for step in action["runs"]["steps"] if step.get("id") == "scan")
+    assert scan["env"]["INPUT_MAX_FINDINGS"] == "${{ inputs.max-findings }}"
+    assert scan["env"]["INPUT_COUNT_SEVERITY"] == "${{ inputs.count-severity }}"
 
     for output_name in ["sarif", "json", "markdown", "risk-score", "risk-severity", "findings-count", "scanned-count"]:
         assert output_name in action["outputs"]
@@ -44,6 +50,8 @@ def test_action_defaults_leave_failure_thresholds_unset(tmp_path: Path) -> None:
     inputs = yaml.safe_load(Path("action.yml").read_text(encoding="utf-8"))["inputs"]
     assert inputs["fail-on"]["default"] == "none"
     assert inputs["min-score"]["default"] == ""
+    assert inputs["max-findings"]["default"] == ""
+    assert inputs["count-severity"]["default"] == "all"
 
     config = Config.from_env({"GITHUB_WORKSPACE": str(tmp_path)})
     assert config.fail_on == "none"
@@ -82,6 +90,8 @@ def test_run_action_script_resolves_sha_pinned_image() -> None:
     assert '${workspace}:${workspace}:ro' in script
     assert '-e "GITHUB_WORKSPACE=${workspace}"' in script
     assert "INPUT_LLM" in script
+    assert "-e INPUT_MAX_FINDINGS" in script
+    assert "-e INPUT_COUNT_SEVERITY" in script
     assert "OPENAI_API_KEY" in script
     assert "NVIDIA_API_KEY" in script
 
