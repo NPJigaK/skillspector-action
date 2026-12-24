@@ -50,7 +50,7 @@ def test_quick_start_uses_read_only_permissions_and_default_inputs() -> None:
 def test_readme_links_to_example_repositories_and_workflows() -> None:
     readme = Path("README.md").read_text(encoding="utf-8")
 
-    for repo in ("jq-cli-skill", "minecraft-modeling-skill"):
+    for repo in ("deadlock-uradori", "jq-cli-skill", "minecraft-modeling-skill"):
         url = f"https://github.com/NPJigaK/{repo}"
         assert f"]({url})" in readme
         assert f"]({url}/blob/main/.github/workflows/skillspector.yml)" in readme
